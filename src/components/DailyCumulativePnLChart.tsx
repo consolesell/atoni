@@ -7,6 +7,11 @@ import {
   Award,
 } from 'lucide-react';
 import { TradeRecord } from '../types/trading';
+import { isLosingTrade, isWinningTrade } from '../lib/contractLifecycle';
+import { useTheme } from '../context/ThemeContext';
+import { formatMoney, formatSignedMoney, getCurrencySymbol } from '../lib/currency';
+import { EmptyState } from './ui/EmptyState';
+import { triggerHaptic } from '../lib/haptics';
 
 interface DailyCumulativePnLChartProps {
   closedTrades: TradeRecord[];
@@ -29,30 +34,38 @@ interface DailyAggregation {
 export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = ({
   closedTrades,
   currency = 'USD',
-  currentBalance = 10000,
 }) => {
+  const { theme, accentColor } = useTheme();
   const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
 
-  // Timeframe and display filters
   const [timeframe, setTimeframe] = useState<'7d' | '14d' | '30d' | 'all'>('30d');
   const [viewMode, setViewMode] = useState<'combo' | 'cumulative' | 'daily'>('combo');
+  const [containerWidth, setContainerWidth] = useState<number>(700);
   const [hoveredPoint, setHoveredPoint] = useState<DailyAggregation | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
 
   const activeTrades = closedTrades || [];
 
-  // Aggregate trades by calendar date
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect?.width;
+      if (w && w > 120) setContainerWidth(Math.floor(w));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const dailyData: DailyAggregation[] = useMemo(() => {
     if (!activeTrades || activeTrades.length === 0) return [];
 
-    // Map: date string -> trades
     const groups: { [key: string]: TradeRecord[] } = {};
 
     activeTrades.forEach((trade) => {
       const d = new Date(trade.timestamp);
       if (isNaN(d.getTime())) return;
-      // Local date format YYYY-MM-DD
       const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       if (!groups[dateKey]) groups[dateKey] = [];
       groups[dateKey].push(trade);
@@ -60,7 +73,6 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
 
     const sortedDates = Object.keys(groups).sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
 
-    // Apply timeframe cutoff
     let filteredDates = sortedDates;
     const now = Date.now();
     const dayMs = 24 * 60 * 60 * 1000;
@@ -81,8 +93,8 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
 
     filteredDates.forEach((dateStr) => {
       const dayTrades = groups[dateStr];
-      const wins = dayTrades.filter((t) => t.result === 'WIN' || (t.profit !== undefined && t.profit > 0)).length;
-      const losses = dayTrades.filter((t) => t.result === 'LOSS' || (t.profit !== undefined && t.profit < 0)).length;
+      const wins = dayTrades.filter((t) => isWinningTrade(t)).length;
+      const losses = dayTrades.filter((t) => isLosingTrade(t)).length;
       const dailyPnL = dayTrades.reduce((acc, t) => acc + (typeof t.profit === 'number' ? t.profit : 0), 0);
       runningCumulative += dailyPnL;
 
@@ -102,16 +114,15 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
     return result;
   }, [activeTrades, timeframe]);
 
-  // Overall Statistics
   const stats = useMemo(() => {
     if (dailyData.length === 0) {
       return {
         totalCumulativePnL: 0,
         totalTrades: 0,
-        winRate: 0,
-        bestDay: { date: 'N/A', pnl: 0 },
-        worstDay: { date: 'N/A', pnl: 0 },
-        profitFactor: 0,
+        winRate: null as number | null,
+        bestDay: null as { date: string; pnl: number } | null,
+        worstDay: null as { date: string; pnl: number } | null,
+        profitFactor: null as number | null,
         profitableDays: 0,
       };
     }
@@ -133,8 +144,13 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
       else grossLosses += Math.abs(d.dailyPnL);
     });
 
-    const profitFactor = grossLosses > 0 ? Number((grossWins / grossLosses).toFixed(2)) : grossWins > 0 ? 99.9 : 0;
-    const winRate = totalTrades > 0 ? Number(((totalWins / totalTrades) * 100).toFixed(1)) : 0;
+    const profitFactor =
+      grossLosses > 0
+        ? Number((grossWins / grossLosses).toFixed(2))
+        : grossWins > 0
+        ? 99.9
+        : null;
+    const winRate = totalTrades > 0 ? Number(((totalWins / totalTrades) * 100).toFixed(1)) : null;
 
     return {
       totalCumulativePnL,
@@ -147,26 +163,21 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
     };
   }, [dailyData]);
 
-  // D3 Chart Drawing via SVG
+  // D3 Chart Drawing via SVG synced with active ThemeContext
   useEffect(() => {
     if (!svgRef.current || !containerRef.current || dailyData.length === 0) return;
 
-    const container = containerRef.current;
-    const width = container.clientWidth || 700;
-    const height = 310;
-    const margin = { top: 20, right: 30, bottom: 40, left: 60 };
-    const innerWidth = width - margin.left - margin.right;
+    const width = Math.max(300, containerWidth);
+    const height = 290;
+    const margin = { top: 20, right: 20, bottom: 38, left: 62 };
+    const innerWidth = Math.max(100, width - margin.left - margin.right);
     const innerHeight = height - margin.top - margin.bottom;
 
     const svg = d3.select(svgRef.current);
     svg.selectAll('*').remove();
-
     svg.attr('viewBox', `0 0 ${width} ${height}`).attr('width', '100%').attr('height', height);
 
-    // Defs for gradients & clip-paths
     const defs = svg.append('defs');
-
-    // Positive cumulative gradient (emerald)
     const emeraldGrad = defs
       .append('linearGradient')
       .attr('id', 'cumulative-emerald-grad')
@@ -174,40 +185,31 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
       .attr('y1', '0')
       .attr('x2', '0')
       .attr('y2', '1');
-    emeraldGrad.append('stop').attr('offset', '0%').attr('stop-color', '#10b981').attr('stop-opacity', 0.45);
+    emeraldGrad.append('stop').attr('offset', '0%').attr('stop-color', '#10b981').attr('stop-opacity', theme.isDark ? 0.35 : 0.25);
     emeraldGrad.append('stop').attr('offset', '100%').attr('stop-color', '#10b981').attr('stop-opacity', 0.0);
-
-    // Negative cumulative gradient (rose)
-    const roseGrad = defs
-      .append('linearGradient')
-      .attr('id', 'cumulative-rose-grad')
-      .attr('x1', '0')
-      .attr('y1', '1')
-      .attr('x2', '0')
-      .attr('y2', '0');
-    roseGrad.append('stop').attr('offset', '0%').attr('stop-color', '#f43f5e').attr('stop-opacity', 0.4);
-    roseGrad.append('stop').attr('offset', '100%').attr('stop-color', '#f43f5e').attr('stop-opacity', 0.0);
 
     const g = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
 
-    // X scale: Band or Point
     const xScale = d3
       .scaleBand<string>()
       .domain(dailyData.map((d) => d.dateStr))
       .range([0, innerWidth])
       .padding(0.35);
 
-    // Y Scale: Linear P&L
     const minDaily = d3.min(dailyData, (d) => Math.min(d.dailyPnL, d.cumulativePnL)) || 0;
     const maxDaily = d3.max(dailyData, (d) => Math.max(d.dailyPnL, d.cumulativePnL)) || 0;
 
-    const yMin = Math.min(0, minDaily) * 1.25;
-    const yMax = Math.max(0, maxDaily) * 1.25 || 100;
+    const yMin = Math.min(0, minDaily) * 1.2;
+    const yMax = Math.max(0, maxDaily) * 1.2 || 10;
 
     const yScale = d3.scaleLinear().domain([yMin, yMax]).range([innerHeight, 0]).nice();
 
-    // Horizontal Grid Lines
-    const yTicks = yScale.ticks(6);
+    const gridColor = theme.borderColor;
+    const axisTextColor = theme.textSecondary;
+    const curveColor = accentColor || '#38bdf8';
+    const currSymbol = getCurrencySymbol(currency);
+
+    const yTicks = yScale.ticks(5);
     g.append('g')
       .attr('class', 'grid')
       .selectAll('line')
@@ -218,31 +220,30 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
       .attr('x2', innerWidth)
       .attr('y1', (d) => yScale(d))
       .attr('y2', (d) => yScale(d))
-      .attr('stroke', '#1e293b')
+      .attr('stroke', gridColor)
       .attr('stroke-width', 1)
       .attr('stroke-dasharray', '3,3');
 
-    // Zero Baseline
     const zeroY = yScale(0);
     g.append('line')
       .attr('x1', 0)
       .attr('x2', innerWidth)
       .attr('y1', zeroY)
       .attr('y2', zeroY)
-      .attr('stroke', '#64748b')
-      .attr('stroke-width', 1.5)
+      .attr('stroke', axisTextColor)
+      .attr('stroke-opacity', 0.55)
+      .attr('stroke-width', 1.25)
       .attr('stroke-dasharray', '5,4');
 
     g.append('text')
       .attr('x', innerWidth - 6)
       .attr('y', zeroY - 6)
       .attr('text-anchor', 'end')
-      .attr('fill', '#94a3b8')
+      .attr('fill', axisTextColor)
       .attr('font-size', '10px')
       .attr('font-family', 'ui-monospace, monospace')
-      .text('$0.00 Base');
+      .text(`${currSymbol}0.00 Base`);
 
-    // 1. Render Daily PnL Bars (if 'combo' or 'daily' view)
     if (viewMode === 'combo' || viewMode === 'daily') {
       g.selectAll('.pnl-bar')
         .data(dailyData)
@@ -255,16 +256,14 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
         .attr('height', (d) => Math.max(2, Math.abs(yScale(d.dailyPnL) - zeroY)))
         .attr('rx', 3)
         .attr('fill', (d) => (d.dailyPnL >= 0 ? '#10b981' : '#f43f5e'))
-        .attr('opacity', viewMode === 'combo' ? 0.6 : 0.9)
+        .attr('opacity', viewMode === 'combo' ? 0.6 : 0.88)
         .attr('stroke', (d) => (d.dailyPnL >= 0 ? '#059669' : '#e11d48'))
         .attr('stroke-width', 1);
     }
 
-    // 2. Render Cumulative Area and Curve (if 'combo' or 'cumulative' view)
     if (viewMode === 'combo' || viewMode === 'cumulative') {
       const getX = (d: DailyAggregation) => (xScale(d.dateStr) || 0) + xScale.bandwidth() / 2;
 
-      // Area generator
       const areaGen = d3
         .area<DailyAggregation>()
         .curve(d3.curveMonotoneX)
@@ -278,7 +277,6 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
         .attr('d', areaGen)
         .attr('fill', 'url(#cumulative-emerald-grad)');
 
-      // Line generator
       const lineGen = d3
         .line<DailyAggregation>()
         .curve(d3.curveMonotoneX)
@@ -290,11 +288,9 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
         .attr('class', 'cumulative-line')
         .attr('d', lineGen)
         .attr('fill', 'none')
-        .attr('stroke', '#38bdf8')
-        .attr('stroke-width', 2.5)
-        .attr('filter', 'drop-shadow(0 0 6px rgba(56,189,248,0.4))');
+        .attr('stroke', curveColor)
+        .attr('stroke-width', 2.5);
 
-      // Points on cumulative curve
       g.selectAll('.cumul-dot')
         .data(dailyData)
         .enter()
@@ -303,52 +299,49 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
         .attr('cx', getX)
         .attr('cy', (d) => yScale(d.cumulativePnL))
         .attr('r', 3.5)
-        .attr('fill', '#0284c7')
-        .attr('stroke', '#e0f2fe')
+        .attr('fill', curveColor)
+        .attr('stroke', theme.bgCard)
         .attr('stroke-width', 1.5);
     }
 
-    // X Axis
     const xAxis = d3
       .axisBottom(xScale)
       .tickValues(
         xScale.domain().filter((_, i) => {
-          const step = Math.ceil(dailyData.length / 8);
+          const step = Math.max(1, Math.ceil(dailyData.length / 7));
           return i % step === 0 || i === dailyData.length - 1;
         })
       )
       .tickFormat((d) => {
         const parts = d.split('-');
-        if (parts.length === 3) return `${parts[1]}/${parts[2]}`;
-        return d;
+        return parts.length === 3 ? `${parts[1]}/${parts[2]}` : d;
       });
 
     g.append('g')
       .attr('transform', `translate(0, ${innerHeight})`)
       .call(xAxis)
-      .attr('color', '#64748b')
+      .attr('color', axisTextColor)
       .selectAll('text')
       .attr('font-family', 'ui-monospace, monospace')
       .attr('font-size', '10px')
       .attr('dy', '1em');
 
-    // Y Axis
     const yAxis = d3
       .axisLeft(yScale)
-      .ticks(6)
+      .ticks(5)
       .tickFormat((d) => {
         const val = Number(d);
-        return `${val >= 0 ? '+' : ''}$${Math.abs(val).toFixed(0)}`;
+        const sign = val > 0 ? '+' : val < 0 ? '-' : '';
+        return `${sign}${currSymbol}${Math.abs(val).toFixed(0)}`;
       });
 
     g.append('g')
       .call(yAxis)
-      .attr('color', '#64748b')
+      .attr('color', axisTextColor)
       .selectAll('text')
       .attr('font-family', 'ui-monospace, monospace')
       .attr('font-size', '10px');
 
-    // Interactive Hover Overlay
     const bisectDate = (mouseX: number) => {
       let closest: DailyAggregation = dailyData[0];
       let minDiff = Infinity;
@@ -371,30 +364,26 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
       .attr('fill', 'transparent')
       .attr('cursor', 'crosshair');
 
-    // Crosshair line
     const hoverLine = g
       .append('line')
-      .attr('class', 'hover-line')
       .attr('y1', 0)
       .attr('y2', innerHeight)
-      .attr('stroke', '#38bdf8')
+      .attr('stroke', curveColor)
       .attr('stroke-width', 1)
       .attr('stroke-dasharray', '2,2')
       .style('opacity', 0);
 
-    // Hover circle
     const hoverCircle = g
       .append('circle')
-      .attr('class', 'hover-circle')
-      .attr('r', 5.5)
-      .attr('fill', '#38bdf8')
-      .attr('stroke', '#ffffff')
+      .attr('r', 5)
+      .attr('fill', curveColor)
+      .attr('stroke', theme.bgCard)
       .attr('stroke-width', 2)
       .style('opacity', 0);
 
     overlay
       .on('mousemove', function (event) {
-        const [mX, mY] = d3.pointer(event, this);
+        const [mX] = d3.pointer(event, this);
         const item = bisectDate(mX);
         if (!item) return;
 
@@ -413,79 +402,64 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
         setHoveredPoint(null);
         setHoverPos(null);
       });
-  }, [dailyData, viewMode]);
+  }, [dailyData, viewMode, containerWidth, theme, accentColor, currency]);
 
   return (
     <div
       id="daily-cumulative-pnl-d3"
-      className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl flex flex-col gap-4 font-sans relative overflow-hidden"
+      className="surface-card border border-theme rounded-2xl p-4 sm:p-5 shadow-xl flex flex-col gap-4 font-sans relative overflow-hidden"
     >
-      {/* Background Ambience */}
-      <div className="absolute top-0 right-0 w-96 h-48 bg-gradient-to-bl from-cyan-500/5 via-blue-500/5 to-transparent pointer-events-none blur-2xl" />
-
       {/* Header & Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-theme">
         <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-gradient-to-br from-cyan-500/20 to-blue-600/20 text-cyan-400 border border-cyan-500/30">
+          <div className="p-2.5 rounded-xl bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 shrink-0">
             <BarChart3 className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h3 className="font-bold text-sm text-slate-100 font-sans tracking-tight">
-                Daily Cumulative P&L History
-              </h3>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-950/80 text-cyan-300 border border-cyan-500/30">
-                D3.JS POWERED
-              </span>
-            </div>
-            <p className="text-xs text-slate-400 font-mono">
-              Aggregate day-by-day trading ledger & cumulative trajectory from settled Deriv positions
+            <h3 className="font-bold text-sm text-theme-primary tracking-tight">
+              Daily Cumulative P&amp;L History
+            </h3>
+            <p className="text-xs text-theme-secondary font-sans">
+              Day-by-day settled ledger &amp; running trajectory in {currency}
             </p>
           </div>
         </div>
 
         {/* View Mode & Timeframe Filters */}
-        <div className="flex items-center gap-2">
-
-          {/* View Modes */}
-          <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-mono">
-            <button
-              onClick={() => setViewMode('combo')}
-              className={`px-2.5 py-1 rounded-lg transition-all ${
-                viewMode === 'combo' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40' : 'text-slate-400 hover:text-white'
-              }`}
-              title="Combined Daily Bars + Cumulative Curve"
-            >
-              Combo
-            </button>
-            <button
-              onClick={() => setViewMode('cumulative')}
-              className={`px-2.5 py-1 rounded-lg transition-all ${
-                viewMode === 'cumulative' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40' : 'text-slate-400 hover:text-white'
-              }`}
-              title="Cumulative Equity Curve Only"
-            >
-              Curve
-            </button>
-            <button
-              onClick={() => setViewMode('daily')}
-              className={`px-2.5 py-1 rounded-lg transition-all ${
-                viewMode === 'daily' ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40' : 'text-slate-400 hover:text-white'
-              }`}
-              title="Daily PnL Bars Only"
-            >
-              Bars
-            </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center surface-muted p-1 rounded-xl border border-theme text-xs font-mono">
+            {(['combo', 'cumulative', 'daily'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setViewMode(mode);
+                }}
+                className={`px-2.5 py-1 rounded-lg capitalize transition-colors ${
+                  viewMode === mode
+                    ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40'
+                    : 'text-theme-secondary hover:text-theme-primary'
+                }`}
+              >
+                {mode === 'cumulative' ? 'Curve' : mode === 'daily' ? 'Bars' : 'Combo'}
+              </button>
+            ))}
           </div>
 
-          {/* Timeframe selector */}
-          <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-mono">
+          <div className="flex items-center surface-muted p-1 rounded-xl border border-theme text-xs font-mono">
             {(['7d', '14d', '30d', 'all'] as const).map((tf) => (
               <button
                 key={tf}
-                onClick={() => setTimeframe(tf)}
-                className={`px-2 py-1 rounded-lg uppercase transition-all ${
-                  timeframe === tf ? 'bg-blue-600/30 text-blue-300 font-bold border border-blue-500/40' : 'text-slate-400 hover:text-white'
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setTimeframe(tf);
+                }}
+                className={`px-2 py-1 rounded-lg uppercase transition-colors ${
+                  timeframe === tf
+                    ? 'bg-blue-600/25 text-blue-300 font-bold border border-blue-500/40'
+                    : 'text-theme-secondary hover:text-theme-primary'
                 }`}
               >
                 {tf}
@@ -496,130 +470,131 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
       </div>
 
       {/* KPI Stats Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 font-mono">
-        {/* Total Cumulative PnL */}
-        <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex flex-col gap-1">
-          <span className="text-[10px] text-slate-400 font-bold uppercase">Net Cumulative P&L</span>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 font-mono tabular-nums">
+        <div className="p-3 surface-muted border border-theme rounded-xl flex flex-col gap-1">
+          <span className="text-[10px] text-theme-muted font-bold uppercase">Net Cumulative P&amp;L</span>
           <div className="flex items-center gap-1.5">
             {stats.totalCumulativePnL >= 0 ? (
-              <TrendingUp className="w-4 h-4 text-emerald-400" />
+              <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
             ) : (
-              <TrendingDown className="w-4 h-4 text-rose-400" />
+              <TrendingDown className="w-4 h-4 text-rose-400 shrink-0" />
             )}
             <span
-              className={`text-base font-black ${
-                stats.totalCumulativePnL >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              className={`text-sm sm:text-base font-black ${
+                stats.totalTrades === 0
+                  ? 'text-theme-muted'
+                  : stats.totalCumulativePnL >= 0
+                  ? 'text-emerald-400'
+                  : 'text-rose-400'
               }`}
             >
-              {stats.totalCumulativePnL >= 0 ? '+' : ''}${stats.totalCumulativePnL.toFixed(2)}
+              {stats.totalTrades > 0
+                ? formatSignedMoney(stats.totalCumulativePnL, currency)
+                : formatMoney(0, currency)}
             </span>
           </div>
         </div>
 
-        {/* Win Rate */}
-        <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex flex-col gap-1">
-          <span className="text-[10px] text-slate-400 font-bold uppercase">Win Rate</span>
+        <div className="p-3 surface-muted border border-theme rounded-xl flex flex-col gap-1">
+          <span className="text-[10px] text-theme-muted font-bold uppercase">Win Rate</span>
           <div className="flex items-center gap-1.5">
-            <Award className="w-4 h-4 text-cyan-400" />
-            <span className="text-base font-black text-cyan-300">{stats.winRate}%</span>
+            <Award className="w-4 h-4 text-cyan-400 shrink-0" />
+            <span className={`text-sm sm:text-base font-black ${stats.winRate != null ? 'text-cyan-400' : 'text-theme-muted'}`}>
+              {stats.winRate != null ? `${stats.winRate}%` : '--'}
+            </span>
           </div>
         </div>
 
-        {/* Profit Factor */}
-        <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex flex-col gap-1">
-          <span className="text-[10px] text-slate-400 font-bold uppercase">Profit Factor</span>
-          <span className="text-base font-black text-slate-200">
-            {stats.profitFactor > 0 ? stats.profitFactor : '1.00'}
+        <div className="p-3 surface-muted border border-theme rounded-xl flex flex-col gap-1">
+          <span className="text-[10px] text-theme-muted font-bold uppercase">Profit Factor</span>
+          <span className="text-sm sm:text-base font-black text-theme-primary">
+            {stats.profitFactor != null ? `${stats.profitFactor.toFixed(2)}x` : '--'}
           </span>
         </div>
 
-        {/* Best Day */}
-        <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex flex-col gap-1">
-          <span className="text-[10px] text-slate-400 font-bold uppercase">Best Day</span>
-          <div className="flex items-center gap-1">
-            <span className="text-sm font-bold text-emerald-400 font-mono">
-              +${stats.bestDay.pnl.toFixed(2)}
+        <div className="p-3 surface-muted border border-theme rounded-xl flex flex-col gap-1">
+          <span className="text-[10px] text-theme-muted font-bold uppercase">Best Day</span>
+          <div className="flex flex-col">
+            <span className="text-sm font-bold text-emerald-400">
+              {stats.bestDay ? formatSignedMoney(stats.bestDay.pnl, currency) : '--'}
             </span>
-            <span className="text-[10px] text-slate-500 truncate">{stats.bestDay.date}</span>
+            <span className="text-[10px] text-theme-muted truncate">{stats.bestDay?.date || 'No data'}</span>
           </div>
         </div>
 
-        {/* Worst Day */}
-        <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex flex-col gap-1">
-          <span className="text-[10px] text-slate-400 font-bold uppercase">Worst Day</span>
-          <div className="flex items-center gap-1">
-            <span className="text-sm font-bold text-rose-400 font-mono">
-              ${stats.worstDay.pnl.toFixed(2)}
+        <div className="p-3 surface-muted border border-theme rounded-xl flex flex-col gap-1">
+          <span className="text-[10px] text-theme-muted font-bold uppercase">Worst Day</span>
+          <div className="flex flex-col">
+            <span className="text-sm font-bold text-rose-400">
+              {stats.worstDay ? formatSignedMoney(stats.worstDay.pnl, currency) : '--'}
             </span>
-            <span className="text-[10px] text-slate-500 truncate">{stats.worstDay.date}</span>
+            <span className="text-[10px] text-theme-muted truncate">{stats.worstDay?.date || 'No data'}</span>
           </div>
         </div>
 
-        {/* Closed Positions */}
-        <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex flex-col gap-1">
-          <span className="text-[10px] text-slate-400 font-bold uppercase">Trades Logged</span>
+        <div className="p-3 surface-muted border border-theme rounded-xl flex flex-col gap-1">
+          <span className="text-[10px] text-theme-muted font-bold uppercase">Trades Logged</span>
           <div className="flex items-center justify-between">
-            <span className="text-base font-black text-slate-200">{stats.totalTrades}</span>
-            <span className="text-[10px] text-slate-400">
-              {stats.profitableDays}/{dailyData.length} Green Days
+            <span className="text-sm sm:text-base font-black text-theme-primary">{stats.totalTrades}</span>
+            <span className="text-[10px] text-theme-secondary">
+              {stats.profitableDays}/{dailyData.length} green
             </span>
           </div>
         </div>
       </div>
 
       {/* D3 Canvas Container */}
-      <div ref={containerRef} className="relative w-full bg-slate-950/60 rounded-xl border border-slate-800/80 p-2 overflow-hidden">
+      <div ref={containerRef} className="relative w-full surface-muted rounded-xl border border-theme p-2 overflow-hidden">
         {dailyData.length === 0 ? (
-          <div className="h-[260px] flex flex-col items-center justify-center text-center px-4 gap-2 font-mono">
-            <BarChart3 className="w-8 h-8 text-slate-600" />
-            <p className="text-xs font-bold text-slate-300">No settled Deriv trades recorded for this timeframe.</p>
-            <p className="text-[11px] text-slate-500 max-w-md">
-              Execute and settle contracts on your Deriv Demo or Real account to populate your live daily cumulative P&amp;L curve.
-            </p>
-          </div>
+          <EmptyState
+            compact
+            icon={BarChart3}
+            title="No settled trades for this timeframe"
+            description="Execute and settle contracts on your Deriv Demo or Real account to populate your daily cumulative P&L curve."
+          />
         ) : (
           <svg ref={svgRef} className="w-full select-none" />
         )}
 
-        {/* Interactive Hover HUD Tooltip */}
+        {/* Interactive Hover Tooltip */}
         {hoveredPoint && hoverPos && (
           <div
-            className="absolute z-20 pointer-events-none p-3 bg-slate-900/95 border border-cyan-500/50 rounded-xl shadow-2xl backdrop-blur-md text-xs font-mono flex flex-col gap-1.5 transition-all duration-75"
+            className="absolute z-20 pointer-events-none p-3 surface-elevated border border-cyan-500/50 rounded-xl shadow-2xl text-xs font-mono tabular-nums flex flex-col gap-1.5"
             style={{
-              left: Math.min(hoverPos.x + 12, (containerRef.current?.clientWidth || 500) - 180),
-              top: Math.max(10, Math.min(hoverPos.y - 40, 200)),
+              left: Math.min(hoverPos.x + 12, Math.max(20, (containerRef.current?.clientWidth || 500) - 195)),
+              top: Math.max(10, Math.min(hoverPos.y - 40, 190)),
             }}
           >
-            <div className="flex items-center justify-between gap-4 border-b border-slate-800 pb-1">
-              <span className="font-bold text-slate-200">{hoveredPoint.dateStr}</span>
-              <span className="text-[10px] text-slate-400">{hoveredPoint.tradesCount} trades</span>
+            <div className="flex items-center justify-between gap-4 border-b border-theme pb-1">
+              <span className="font-bold text-theme-primary">{hoveredPoint.dateStr}</span>
+              <span className="text-[10px] text-theme-secondary">{hoveredPoint.tradesCount} trades</span>
             </div>
 
             <div className="flex items-center justify-between gap-3">
-              <span className="text-slate-400">Daily P&L:</span>
+              <span className="text-theme-secondary">Daily P&amp;L</span>
               <span
                 className={`font-black ${
                   hoveredPoint.dailyPnL >= 0 ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
-                {hoveredPoint.dailyPnL >= 0 ? '+' : ''}${hoveredPoint.dailyPnL.toFixed(2)}
+                {formatSignedMoney(hoveredPoint.dailyPnL, currency)}
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-3">
-              <span className="text-slate-400">Cumulative:</span>
+              <span className="text-theme-secondary">Cumulative</span>
               <span
                 className={`font-black ${
-                  hoveredPoint.cumulativePnL >= 0 ? 'text-cyan-300' : 'text-rose-300'
+                  hoveredPoint.cumulativePnL >= 0 ? 'text-cyan-400' : 'text-rose-400'
                 }`}
               >
-                {hoveredPoint.cumulativePnL >= 0 ? '+' : ''}${hoveredPoint.cumulativePnL.toFixed(2)}
+                {formatSignedMoney(hoveredPoint.cumulativePnL, currency)}
               </span>
             </div>
 
-            <div className="flex items-center justify-between gap-3 text-[10px] text-slate-400 pt-0.5">
-              <span>Day Breakdown:</span>
-              <span className="font-bold text-slate-200">
+            <div className="flex items-center justify-between gap-3 text-[10px] text-theme-secondary pt-0.5">
+              <span>Breakdown</span>
+              <span className="font-bold text-theme-primary">
                 {hoveredPoint.wins}W - {hoveredPoint.losses}L ({hoveredPoint.winRate.toFixed(0)}%)
               </span>
             </div>
@@ -628,26 +603,27 @@ export const DailyCumulativePnLChart: React.FC<DailyCumulativePnLChartProps> = (
       </div>
 
       {/* Footer Legend */}
-      <div className="flex flex-wrap items-center justify-between text-xs text-slate-400 font-mono pt-1">
-        <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-theme-secondary font-mono pt-1">
+        <div className="flex flex-wrap items-center gap-4">
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded bg-emerald-500 opacity-70"></span>
-            <span>Profitable Day Bar</span>
+            <span className="w-3 h-3 rounded bg-emerald-500 opacity-75" />
+            <span>Profitable Day</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded bg-rose-500 opacity-70"></span>
-            <span>Drawdown Day Bar</span>
+            <span className="w-3 h-3 rounded bg-rose-500 opacity-75" />
+            <span>Drawdown Day</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-4 h-0.5 bg-cyan-400"></span>
-            <span>Cumulative Running P&L</span>
+            <span className="w-4 h-0.5" style={{ backgroundColor: accentColor || '#38bdf8' }} />
+            <span>Cumulative Running P&amp;L</span>
           </div>
         </div>
 
-        <div className="text-[11px] text-slate-500">
-          Updated on closed trade resolution • Hover for daily breakdown
+        <div className="text-[11px] text-theme-muted">
+          Updated on contract settlement · Hover bars for daily breakdown
         </div>
       </div>
     </div>
   );
 };
+

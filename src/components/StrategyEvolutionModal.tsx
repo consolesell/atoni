@@ -17,6 +17,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
+import { formatSignedMoney } from '../lib/currency';
 import { strategyEvolutionManager } from '../lib/strategyEvolutionManager';
 import { formatDurationLabel } from '../lib/adaptiveDurationEngine';
 import { StrategyVersionRecord, StrategyEvolutionProposal, TradeRecord } from '../types/trading';
@@ -100,6 +102,17 @@ export const StrategyEvolutionModal: React.FC<StrategyEvolutionModalProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const versions = evolutionState.versions;
@@ -146,83 +159,100 @@ export const StrategyEvolutionModal: React.FC<StrategyEvolutionModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in">
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="strategy-evolution-modal-title"
+    >
+      <div className="surface-card border border-theme rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-theme-primary">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-950/50">
+        <div className="flex items-center justify-between px-4 sm:px-5 py-4 border-b border-theme surface-muted">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400">
               <Sparkles className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-bold text-slate-100 flex items-center gap-2 font-mono">
+              <h2 id="strategy-evolution-modal-title" className="text-sm sm:text-base font-bold text-theme-primary flex items-center gap-2 font-mono flex-wrap">
                 <span>STRATEGY EVOLUTION HUB</span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40">
                   sbagent.md
                 </span>
               </h2>
-              <p className="text-xs text-slate-400 font-mono">
-                Self-Improvement Mutation Engine, Human Approval & A/B Version Testing
+              <p className="text-xs text-theme-secondary font-mono">
+                Self-Improvement Mutation Engine, Human Approval &amp; A/B Version Testing
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={() => {
+              triggerHaptic('light');
               sound.play('click');
               onClose();
             }}
-            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
+            aria-label="Close strategy evolution hub"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-theme-secondary hover:text-theme-primary rounded-lg hover:bg-slate-800/60 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-slate-800 bg-slate-950/30 px-5 text-xs font-mono font-semibold">
+        <div className="flex border-b border-theme surface-muted px-4 sm:px-5 text-xs font-mono font-semibold overflow-x-auto">
           <button
+            type="button"
             onClick={() => {
+              triggerHaptic('light');
               setActiveTab('proposal');
               sound.play('click');
             }}
-            className={`py-3 px-4 border-b-2 transition-all flex items-center gap-2 ${
+            className={`min-h-[44px] py-3 px-4 border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${
               activeTab === 'proposal'
                 ? 'border-purple-500 text-purple-300 font-bold bg-purple-500/5'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                : 'border-transparent text-theme-secondary hover:text-theme-primary'
             }`}
           >
             <GitCommit className="w-3.5 h-3.5" />
             <span>Active Mutation Proposal</span>
             {activeProposal && (
-              <span className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-purple-400" />
             )}
           </button>
           <button
+            type="button"
             onClick={() => {
+              triggerHaptic('light');
               setActiveTab('versions');
               sound.play('click');
             }}
-            className={`py-3 px-4 border-b-2 transition-all flex items-center gap-2 ${
+            className={`min-h-[44px] py-3 px-4 border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${
               activeTab === 'versions'
                 ? 'border-purple-500 text-purple-300 font-bold bg-purple-500/5'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                : 'border-transparent text-theme-secondary hover:text-theme-primary'
             }`}
           >
             <GitBranch className="w-3.5 h-3.5" />
             <span>Version History ({versions.length})</span>
           </button>
           <button
+            type="button"
             onClick={() => {
+              triggerHaptic('light');
               setActiveTab('ab_test');
               sound.play('click');
             }}
-            className={`py-3 px-4 border-b-2 transition-all flex items-center gap-2 ${
+            className={`min-h-[44px] py-3 px-4 border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${
               activeTab === 'ab_test'
                 ? 'border-purple-500 text-purple-300 font-bold bg-purple-500/5'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                : 'border-transparent text-theme-secondary hover:text-theme-primary'
             }`}
           >
             <Sliders className="w-3.5 h-3.5" />
-            <span>A/B Traffic Split & Benchmarks</span>
+            <span>A/B Traffic Split &amp; Benchmarks</span>
           </button>
         </div>
 
@@ -415,25 +445,25 @@ export const StrategyEvolutionModal: React.FC<StrategyEvolutionModalProps> = ({
                         </p>
                       )}
 
-                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 text-xs font-mono bg-slate-900/80 p-2.5 rounded-lg border border-slate-800/80 mb-3">
+                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 text-xs font-mono surface-card p-2.5 rounded-lg border border-theme mb-3 tabular-nums">
                         <div>
-                          <span className="text-[10px] text-slate-500 block">Settled Trades</span>
-                          <span className="font-bold text-slate-200">{ver.metrics.tradesCount}</span>
+                          <span className="text-[10px] text-theme-muted block">Settled Trades</span>
+                          <span className="font-bold text-theme-primary">{ver.metrics.tradesCount}</span>
                         </div>
                         <div>
-                          <span className="text-[10px] text-slate-500 block">Win Rate</span>
+                          <span className="text-[10px] text-theme-muted block">Win Rate</span>
                           <span className={`font-bold ${ver.metrics.winRate >= 0.55 ? 'text-emerald-400' : 'text-amber-400'}`}>
                             {(ver.metrics.winRate * 100).toFixed(1)}%
                           </span>
                         </div>
                         <div>
-                          <span className="text-[10px] text-slate-500 block">Profit Factor</span>
+                          <span className="text-[10px] text-theme-muted block">Profit Factor</span>
                           <span className="font-bold text-cyan-400">{ver.metrics.profitFactor.toFixed(2)}</span>
                         </div>
                         <div className="hidden sm:block">
-                          <span className="text-[10px] text-slate-500 block">Net P&L</span>
+                          <span className="text-[10px] text-theme-muted block">Net P&amp;L</span>
                           <span className={`font-bold ${ver.metrics.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                            {ver.metrics.netProfit >= 0 ? '+' : ''}${ver.metrics.netProfit.toFixed(2)}
+                            {formatSignedMoney(ver.metrics.netProfit, 'USD')}
                           </span>
                         </div>
                       </div>
@@ -510,10 +540,10 @@ export const StrategyEvolutionModal: React.FC<StrategyEvolutionModalProps> = ({
                         <span>Early Exits:</span>
                         <span className="text-slate-100 font-bold">{ver.metrics.earlyExits}</span>
                       </div>
-                      <div className="flex justify-between text-slate-400">
+                      <div className="flex justify-between text-theme-secondary tabular-nums">
                         <span>Expectancy / Trade:</span>
-                        <span className="text-slate-100 font-bold">
-                          {ver.metrics.expectancy >= 0 ? '+' : ''}${ver.metrics.expectancy.toFixed(2)}
+                        <span className="text-theme-primary font-bold">
+                          {formatSignedMoney(ver.metrics.expectancy, 'USD')}
                         </span>
                       </div>
                     </div>
@@ -524,12 +554,12 @@ export const StrategyEvolutionModal: React.FC<StrategyEvolutionModalProps> = ({
               {/* ACDE Duration Horizon Attribution */}
               {activeVersion?.metrics?.durationBreakdown &&
                 Object.keys(activeVersion.metrics.durationBreakdown).length > 0 && (
-                  <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5 font-mono">
+                  <div className="p-4 rounded-xl surface-muted border border-theme space-y-2.5 font-mono">
                     <div className="flex items-center justify-between">
                       <h5 className="text-xs font-bold text-cyan-300 uppercase tracking-wide">
                         ACDE Duration Attribution ({activeVersion.version})
                       </h5>
-                      <span className="text-[10px] text-slate-400">
+                      <span className="text-[10px] text-theme-secondary">
                         Out-of-sample chronological buckets
                       </span>
                     </div>
@@ -539,16 +569,16 @@ export const StrategyEvolutionModal: React.FC<StrategyEvolutionModalProps> = ({
                         .map((b) => (
                           <div
                             key={b.bucketKey}
-                            className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-1.5"
+                            className="flex flex-wrap items-center justify-between gap-2 text-[11px] surface-card border border-theme rounded-lg px-2.5 py-1.5 tabular-nums"
                           >
                             <div className="flex items-center gap-2">
-                              <span className="text-slate-200 font-bold">{b.symbol}</span>
+                              <span className="text-theme-primary font-bold">{b.symbol}</span>
                               <span className="text-cyan-300">
                                 {formatDurationLabel(b.duration, b.durationUnit)}
                               </span>
-                              <span className="text-slate-400">{b.marketRegime}</span>
+                              <span className="text-theme-secondary">{b.marketRegime}</span>
                               {b.chartTimeframeSeconds !== undefined && (
-                                <span className="text-slate-500">TF:{b.chartTimeframeSeconds}s</span>
+                                <span className="text-theme-muted">TF:{b.chartTimeframeSeconds}s</span>
                               )}
                               {b.earlyExitCount > 0 && (
                                 <span className="text-[9px] px-1 py-0.2 rounded bg-cyan-500/15 text-cyan-300">
@@ -562,11 +592,11 @@ export const StrategyEvolutionModal: React.FC<StrategyEvolutionModalProps> = ({
                               )}
                             </div>
                             <div className="flex items-center gap-3">
-                              <span className={b.winRate >= 0.55 ? 'text-emerald-400 font-bold' : 'text-slate-300'}>
+                              <span className={b.winRate >= 0.55 ? 'text-emerald-400 font-bold' : 'text-theme-primary'}>
                                 WR {(b.winRate * 100).toFixed(0)}%
                               </span>
                               <span className={b.netProfit >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-                                {b.netProfit >= 0 ? '+' : ''}${b.netProfit.toFixed(2)}
+                                {formatSignedMoney(b.netProfit, 'USD')}
                               </span>
                             </div>
                           </div>

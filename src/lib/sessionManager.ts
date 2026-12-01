@@ -6,6 +6,7 @@ import {
   TradeRecord,
 } from '../types/trading';
 import { containsSecretFields, sanitizeForPersistence } from './securitySanitizer';
+import { isOpenTrade } from './contractLifecycle';
 
 const STORAGE_KEY = 'sbatomic_session_v1';
 
@@ -76,7 +77,7 @@ export class SessionManager {
       autonomyLifecycle: params.autonomyLifecycle,
       autonomyPermissions: { ...params.autonomyPermissions },
       openContractRefs: params.openTrades
-        .filter((t) => t.result === 'PENDING' && t.contract_id)
+        .filter((t) => isOpenTrade(t) && Boolean(t.contract_id))
         .map((t) => ({
           contractId: t.contract_id!,
           symbol: t.symbol,

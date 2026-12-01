@@ -60,7 +60,7 @@ interface TradingState {
   updateOpenTradesPnL: (updateFn: (trade: TradeRecord) => Partial<TradeRecord>) => void;
   closeTrade: (
     id: string,
-    result: 'WIN' | 'LOSS' | 'SOLD',
+    result: TradeRecord['result'],
     profit: number,
     exitPrice: number,
     exitReason?: string

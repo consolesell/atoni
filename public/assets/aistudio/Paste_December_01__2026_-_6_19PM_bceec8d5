@@ -1,0 +1,1180 @@
+SBAtomic 4.1 — Complete UI/UX Refinement, Workspace Organization & Mobile Experience Overhaul
+
+ROLE
+
+Act as a principal product designer, senior React/TypeScript frontend architect, mobile-first interaction designer, and professional trading-terminal UX specialist.
+
+You are working on an existing application: SBAtomic 4.1.
+
+Your mission is to deeply inspect and professionally refine the entire application interface.
+
+This is not a request to add decorative effects to every screen. It is a request to improve the application's information architecture, visual hierarchy, navigation, usability, responsiveness, interaction design, accessibility, and overall product quality.
+
+The application already has extensive functionality. Preserve it.
+
+Primary objective: Transform SBAtomic 4.1 into a polished, coherent, professional autonomous trading workspace that feels natural on Android phones while remaining powerful on larger screens.
+
+---
+
+PART 1 — AUDIT BEFORE DESIGN
+
+Inspect the actual UI implementation before changing anything.
+
+Prioritize these existing files and components:
+
+- "src/App.tsx"
+- "src/index.css"
+- "src/components/Navbar.tsx"
+- "src/components/LivePriceHeader.tsx"
+- "src/components/TerminalView.tsx"
+- "src/components/TradeControls.tsx"
+- "src/components/MobileExecutionBar.tsx"
+- "src/components/SettingsDrawer.tsx"
+- "src/components/DetailedAuthVisual.tsx"
+- "src/components/PositionsDrawer.tsx"
+- "src/components/AutonomyCard.tsx"
+- "src/components/BotAutoTrader.tsx"
+- "src/components/SymbolPerformanceMatrix.tsx"
+- "src/components/BlackboxHubView.tsx"
+- "src/components/TechnicalAnalyticsView.tsx"
+- "src/components/AICopilotChat.tsx"
+- "src/components/FullscreenWorkspace.tsx"
+- "src/components/ThemeSelectorPanel.tsx"
+- Existing modal, drawer, chart, telemetry, and onboarding components.
+
+Inspect how the components are composed inside "App.tsx", not just their isolated appearance.
+
+Identify:
+
+- Redundant information.
+- Overcrowded sections.
+- Poorly prioritized controls.
+- Navigation duplication.
+- Excessive scrolling.
+- Inconsistent component spacing.
+- Small or difficult-to-read text.
+- Mobile layout conflicts.
+- Unnecessary animations.
+- Inconsistent theme colors.
+- Important functionality hidden too deeply.
+- UI elements that expose implementation details instead of useful user information.
+
+Create a file-level UI improvement plan before implementing changes.
+
+Do not invent a new application structure without first understanding the current one.
+
+---
+
+PART 2 — ESTABLISH A CLEAR INFORMATION ARCHITECTURE
+
+1. Make the Terminal the primary workspace
+
+The Terminal should be the first and most important destination.
+
+Reorganize the main interface around five clear destinations:
+
+1. Terminal — live market, chart, execution, active positions and autonomy overview.
+2. Analytics — performance, technical analysis, agent consensus, risk and strategy results.
+3. Markets — symbol intelligence, symbol rotation, market suitability and performance comparison.
+4. Copilot — AI interaction, explanations, recommendations and permitted actions.
+5. Blackbox — deeper autonomous intelligence, internal diagnostics and advanced system visualization.
+
+Preserve existing navigation functionality.
+
+Avoid creating duplicate destinations for features that already exist.
+
+On mobile, use a compact, clearly labeled navigation system. On desktop, use a well-spaced horizontal navigation or suitable sidebar when screen width allows.
+
+The current navigation should not become a collection of tiny icons with no clear meaning.
+
+2. Reorganize the Terminal layout
+
+Create a logical visual hierarchy:
+
+A. Compact application header
+
+- SBAtomic 4.1 identity.
+- Current account mode: DEMO or REAL.
+- Deriv connection state.
+- Account authorization state.
+- Balance and currency.
+- Important alerts.
+- Settings and overflow tools.
+
+B. Market header
+
+- Selected symbol.
+- Live spot price.
+- Price movement.
+- Market regime.
+- Data freshness indicator.
+- Symbol selection.
+- Autonomous rotation state when applicable.
+
+C. Main chart workspace
+
+- Large, readable chart.
+- Clear timeframe selector.
+- Indicators and overlays.
+- Chart tools.
+- AI signal overlays.
+- Fullscreen control.
+- Optional advanced chart settings.
+
+D. Intelligence and decision summary
+
+- AI prediction.
+- Algorithmic direction.
+- Agent consensus.
+- Signal confidence.
+- ACDE duration recommendation.
+- HOLD decision and explanation.
+- Market suitability.
+
+Show the most important decision information first. Allow deeper details to expand.
+
+E. Execution workspace
+
+- Direction.
+- Stake.
+- Stake sizing mode.
+- Contract duration.
+- Duration unit.
+- ACDE recommendation.
+- Risk information.
+- Execution confirmation and state.
+
+F. Positions and contract history
+
+- Open contracts.
+- Settled contracts.
+- Early-selling state.
+- Realized and unrealized P&L.
+- Contract history and synchronization state.
+
+Do not make the user scroll through unrelated system telemetry before reaching essential trading controls.
+
+3. Remove unnecessary dashboard clutter
+
+Refine the Blackbox Quick Status Ribbon in "App.tsx".
+
+The current ribbon includes details such as:
+
+- Profit lock.
+- Martingale stake.
+- Win-filter status.
+- Worker calculation latency.
+- Blackbox Hub navigation.
+
+Move low-priority technical information into an expandable system-status panel.
+
+Keep only genuinely useful, actionable information visible in the primary Terminal.
+
+The user should understand the current trading state at a glance.
+
+---
+
+PART 3 — NAVIGATION AND HEADER REDESIGN
+
+4. Simplify Navbar.tsx
+
+The existing navbar handles too many actions at once.
+
+Organize its functions into logical groups:
+
+Always-visible:
+
+- Brand.
+- Current account mode.
+- Connection state.
+- Balance.
+- Primary navigation.
+- Critical alerts.
+
+Secondary tools menu:
+
+- Authentication and token management.
+- Voice controls.
+- Sound.
+- Synchronization.
+- Audit logs.
+- Help and onboarding.
+- Advanced tools.
+
+Settings access:
+
+- General settings.
+- Appearance.
+- Trading preferences.
+
+Use intuitive icons with labels or tooltips.
+
+Avoid making every feature a top-level button.
+
+Provide clear active-tab indication, accessible menus, outside-click handling, keyboard support where appropriate, and reliable mobile menu dismissal.
+
+Do not hide critical connection or account-mode warnings inside the overflow menu.
+
+5. Improve the market header
+
+Refine "LivePriceHeader.tsx".
+
+Make the market header visually compact but informative.
+
+Show:
+
+- Symbol name and code.
+- Current spot price.
+- Price direction and change.
+- Market regime.
+- Data freshness.
+- Autonomous symbol selection indicator.
+
+The symbol selector should be easy to use on mobile.
+
+If autonomous rotation is active, distinguish:
+
+- Current selected symbol.
+- Candidate scanning.
+- Rotation evaluation.
+- Rotation completed.
+- Rotation blocked or failed.
+
+Do not make a symbol change look like a new trade.
+
+Never confuse chart timeframe with contract duration.
+
+---
+
+PART 4 — PROFESSIONAL CHART WORKSPACE
+
+6. Improve InteractiveChart and TerminalView
+
+Treat the chart as a major workspace, not just a canvas inside a card.
+
+Improve:
+
+- Chart sizing.
+- Candlestick readability.
+- Grid and axis contrast.
+- Price labels.
+- Crosshair.
+- Touch interactions.
+- Zoom and pan.
+- Timeframe selection.
+- Indicator management.
+- Drawing tools.
+- AI signal overlays.
+- Fullscreen behavior.
+
+Organize chart controls into logical tool groups:
+
+- Timeframe.
+- Indicators.
+- Drawing tools.
+- Agent overlays.
+- Chart appearance.
+- Fullscreen.
+
+Do not show every available chart tool simultaneously.
+
+Use compact popovers, menus, or collapsible toolbars.
+
+Preserve the existing canvas rendering and chart calculations.
+
+Ensure mobile gestures remain reliable and do not accidentally scroll the entire page while interacting with the chart.
+
+Improve empty, loading, stale-data, and connection-error chart states.
+
+---
+
+PART 5 — EXECUTION EXPERIENCE
+
+7. Redesign TradeControls.tsx
+
+The execution deck contains many valuable features but needs better organization.
+
+Group it into clearly identifiable sections:
+
+Execution mode
+
+- Standard.
+- Sniper.
+
+Direction
+
+- CALL / RISE.
+- PUT / FALL.
+
+Stake
+
+- Current stake.
+- Manual input.
+- Quick stake presets.
+- Sizing mode.
+- Recommended stake.
+- Available balance.
+
+Duration
+
+- Ticks.
+- Seconds.
+- Minutes.
+- Hours.
+- Days.
+- Selected duration.
+- ACDE recommendation.
+- Duration governance mode.
+- Broker-confirmed duration information when available.
+
+Risk
+
+- Risk warning.
+- Position sizing.
+- Relevant execution restrictions.
+- Trailing stop settings.
+- Early-exit configuration.
+
+Execution
+
+- Clear action buttons.
+- Purchase progress.
+- Success and failure feedback.
+- Broker confirmation.
+
+Use progressive disclosure for advanced settings.
+
+Do not hide critical safety information behind an accordion.
+
+Make the current selected configuration obvious before execution.
+
+Do not use decorative payout estimates as though they were broker-confirmed quotes. Clearly distinguish estimates from live proposal values.
+
+8. Improve the mobile execution bar
+
+Refine "MobileExecutionBar.tsx" specifically for one-handed Android operation.
+
+Requirements:
+
+- Maintain a compact, stable bottom execution bar.
+- Respect Android safe-area insets.
+- Prevent overlap with page content.
+- Keep CALL and PUT actions clearly differentiated.
+- Make stake and duration readable.
+- Provide a convenient way to edit detailed settings.
+- Keep the execution state visible.
+- Display a concise HOLD warning when execution is blocked.
+- Display autonomous running state without excessive animation.
+- Prevent accidental repeated execution.
+- Disable or safely lock controls during execution transitions.
+
+Minimum touch target: approximately 44–48 CSS pixels.
+
+Improve the stake stepper so it supports the selected currency and sensible configured stake increments.
+
+Do not hardcode dollar symbols when the active account currency differs.
+
+Provide haptic feedback where supported, with graceful fallback.
+
+Respect reduced-motion preferences.
+
+---
+
+PART 6 — AUTONOMOUS INTELLIGENCE PRESENTATION
+
+9. Make autonomy understandable
+
+Refine "AutonomyCard.tsx", "BotAutoTrader.tsx", and relevant Blackbox/ASIRE UI.
+
+The interface must clearly distinguish:
+
+- Autonomy OFF.
+- Preparing.
+- Running.
+- Evaluating market.
+- Scanning symbols.
+- Waiting for a suitable opportunity.
+- Trade submission.
+- Monitoring an open contract.
+- Paused by risk controls.
+- HOLD.
+- Error or recovery.
+
+Display:
+
+- Current autonomy mode.
+- Active symbol.
+- Current strategy.
+- Current duration decision.
+- Risk profile.
+- Current session state.
+- Last meaningful action.
+- Why the system is waiting or blocked.
+
+Create a clear activity timeline for meaningful autonomous actions.
+
+Avoid presenting internal technical messages as user-facing explanations.
+
+For example, prefer:
+
+"Waiting — target symbol has stale market data."
+
+Instead of exposing a raw internal error code as the main message.
+
+Keep raw diagnostics available in the advanced telemetry area.
+
+10. Improve ASIRE visualization
+
+Create a well-organized symbol intelligence view.
+
+Show:
+
+- Active symbol.
+- Candidate symbols.
+- Relative suitability.
+- Market-data freshness.
+- Strategy compatibility.
+- Current rotation status.
+- Rotation cooldown.
+- Rejection reasons.
+- Last successful rotation.
+
+Use readable comparison rows or cards.
+
+Avoid misleading visual rankings when evidence is insufficient.
+
+Clearly distinguish a symbol's ranking from actual permission to execute a trade.
+
+Do not invent scores or display fake live market values.
+
+11. Improve the AI and agent interface
+
+Refine:
+
+- "AIPredictionCard.tsx"
+- "MultiAgentMatrix.tsx"
+- "AICopilotChat.tsx"
+- "BlackboxHubView.tsx"
+
+Use progressive detail:
+
+Summary view
+
+- Direction.
+- Confidence.
+- Consensus.
+- Recommendation.
+- Main rationale.
+
+Expanded view
+
+- Agent contributions.
+- Technical indicators.
+- Market regime.
+- Conflicting signals.
+- Risk warnings.
+- Decision history.
+
+Improve AI chat readability, message spacing, code rendering, tool-action feedback, loading states, and conversation navigation.
+
+Clearly separate an AI suggestion from an action that has actually been executed.
+
+Do not display AI confidence as a guarantee of profitability.
+
+---
+
+PART 7 — POSITIONS AND CONTRACT HISTORY UI
+
+12. Professional positions workspace
+
+Refine "PositionsDrawer.tsx" and its integration into the Terminal.
+
+Create a clear separation between:
+
+- Active contracts.
+- Settled history.
+
+Active contract cards should show:
+
+- Symbol.
+- Direction.
+- Stake.
+- Entry price.
+- Current contract value or broker-reported resale value.
+- Unrealized P&L.
+- Expiry countdown when reliable.
+- Contract ID.
+- Early-selling availability.
+- Contract monitoring state.
+
+Expanded details should show the complete execution context.
+
+13. Redesign contract history
+
+The history view must be suitable for inspecting real trading records.
+
+Add:
+
+- Search.
+- Date filters.
+- Symbol filters.
+- Outcome filters.
+- Strategy filters.
+- Sort by time, profit/loss, and symbol.
+- Clear summary statistics.
+- Expandable contract details.
+- CSV export where supported.
+
+Display meaningful statuses:
+
+- Pending.
+- Open.
+- Won.
+- Lost.
+- Sold.
+- Reconciliation required.
+- Synchronizing.
+
+Show:
+
+- Contract ID.
+- Symbol.
+- Contract type.
+- Stake.
+- Buy price.
+- Final payout.
+- Realized P&L.
+- Purchase time.
+- Settlement time.
+- Requested duration.
+- Broker-confirmed expiry.
+- Early-sell indicator.
+- Sync state.
+
+Use the actual canonical trade records.
+
+Do not create UI-only fake history.
+
+Do not calculate win rate by blindly treating every closed record as a win or loss. Handle early sales and unresolved states correctly.
+
+History must remain useful when there are hundreds or thousands of records. Use pagination or virtualized rendering where appropriate.
+
+Do not force the history list into a tiny fixed-height scrolling area.
+
+---
+
+PART 8 — SETTINGS AND CONFIGURATION ORGANIZATION
+
+14. Reorganize SettingsDrawer.tsx
+
+The current settings system has many categories. Preserve their capabilities while improving navigation.
+
+Organize settings into logical groups:
+
+General
+
+- Default symbol.
+- Default stake.
+- Default duration.
+- Account preferences.
+
+Trading
+
+- Execution preferences.
+- Duration governance.
+- Contract settings.
+- Sniper configuration.
+
+Risk & Protection
+
+- Risk limits.
+- Position sizing.
+- Trailing stop.
+- Early exit.
+- Emergency stop.
+
+Autonomy & Intelligence
+
+- SB Agent.
+- Autonomous symbol rotation.
+- Strategy evolution.
+- Agent configuration.
+- Learning preferences.
+
+AI Providers
+
+- Cloud endpoints.
+- Local endpoints.
+- Provider selection.
+- Model configuration.
+
+Chart & Appearance
+
+- Chart preferences.
+- Indicators.
+- Themes.
+- Layout.
+- Interface density.
+
+Voice & Feedback
+
+- Voice.
+- Sound.
+- Haptics.
+- Notifications.
+
+Connectivity & Data
+
+- Deriv connection.
+- Firebase synchronization.
+- Data persistence.
+- Diagnostics.
+- Audit logs.
+
+Keep the existing settings search.
+
+Improve search results so users can locate settings directly and see the category where each result belongs.
+
+Use clear descriptions for advanced settings.
+
+Provide sensible grouping and collapsible sections.
+
+Avoid placing unrelated settings in one long scrollable screen.
+
+15. Improve Quick Settings
+
+Make quick settings genuinely quick.
+
+Expose only frequently adjusted options:
+
+- Stake.
+- Duration.
+- Sizing mode.
+- Relevant execution preference.
+- Autonomy state.
+- Connection and synchronization summary.
+
+Link advanced configuration to the appropriate Settings category.
+
+Do not duplicate the entire settings system inside the quick settings modal.
+
+---
+
+PART 9 — DESIGN SYSTEM AND VISUAL POLISH
+
+16. Establish a unified design system
+
+Refine "src/index.css" and component styles.
+
+Use consistent design tokens for:
+
+- Backgrounds.
+- Surfaces.
+- Elevated surfaces.
+- Borders.
+- Primary text.
+- Secondary text.
+- Accent.
+- Success.
+- Warning.
+- Danger.
+- Information.
+- Spacing.
+- Border radii.
+- Typography.
+- Shadows.
+- Motion.
+
+Use the existing theme infrastructure as the foundation.
+
+Make sure all components respect the active theme.
+
+The current implementation contains hardcoded Tailwind colors and partial theme overrides. Reduce visual inconsistency by migrating reusable component surfaces to theme-aware tokens.
+
+Support:
+
+- Dark.
+- Light.
+- Ocean.
+- Forest.
+- Sunset.
+- Purple Pro.
+- Existing user-selectable themes.
+
+Do not break theme persistence.
+
+17. Typography and spacing
+
+Improve the current dense typography.
+
+Use a clear type hierarchy:
+
+- Page title.
+- Section title.
+- Component title.
+- Body.
+- Secondary information.
+- Technical metadata.
+
+Avoid excessive use of tiny uppercase monospace labels.
+
+Reserve monospace for:
+
+- Prices.
+- Contract IDs.
+- Numeric metrics.
+- Timestamps.
+- Technical diagnostics.
+
+Use a consistent spacing scale and card radius system.
+
+Reduce excessive nested borders, gradients, glows, and badges.
+
+Use accent colors to communicate meaning, not decoration.
+
+18. Professional color semantics
+
+Keep status colors consistent throughout the app.
+
+- Green: positive or confirmed success.
+- Red: loss, danger, or destructive action.
+- Amber: warning, pending, or caution.
+- Cyan/blue: active system information.
+- Gray: inactive, unavailable, or secondary.
+
+Never use color alone to communicate a status. Pair it with text or an icon.
+
+Ensure readable contrast in every theme.
+
+---
+
+PART 10 — MOTION, HAPTICS AND FEEDBACK
+
+19. Refine animations
+
+Preserve useful animations but reduce unnecessary visual activity.
+
+Prioritize:
+
+- Smooth tab transitions.
+- Drawer and modal transitions.
+- Subtle live-price updates.
+- Clear execution progress.
+- Contract settlement feedback.
+- Autonomy state transitions.
+- Loading skeletons.
+
+Avoid:
+
+- Constant pulsing of many unrelated elements.
+- Excessive spinning icons.
+- Large decorative transitions.
+- Animations that reduce chart performance.
+- Animations that continue while a component is hidden.
+
+Respect "prefers-reduced-motion".
+
+Keep animations performant on lower-memory Android devices.
+
+20. Haptic feedback
+
+Integrate haptics through the existing native host capabilities.
+
+Use subtle feedback for:
+
+- Navigation selection.
+- Important toggles.
+- Successful execution confirmation.
+- Early-sell confirmation.
+- Emergency stop.
+- Important warnings.
+
+Do not vibrate continuously during market updates.
+
+Allow users to disable haptics.
+
+Provide graceful fallback where native haptics are unavailable.
+
+21. Interaction feedback
+
+Every meaningful action should have a clear response.
+
+Implement consistent:
+
+- Loading states.
+- Disabled states.
+- Success feedback.
+- Error feedback.
+- Confirmation for destructive operations.
+- Toast notifications.
+- Empty states.
+- Retry actions.
+
+Avoid silent failures.
+
+Do not claim a Deriv transaction succeeded until the actual execution response confirms it.
+
+---
+
+PART 11 — RESPONSIVE AND ANDROID-FIRST REFINEMENT
+
+22. Mobile-first layout
+
+The app must work exceptionally well on narrow Android screens.
+
+Test at approximately:
+
+- 320px width.
+- 360px width.
+- 390px width.
+- 412px width.
+- Tablet widths.
+- Desktop widths.
+
+Requirements:
+
+- No horizontal overflow.
+- No overlapping controls.
+- No clipped text.
+- No hidden critical actions.
+- Correct safe-area padding.
+- Stable sticky navigation.
+- Stable bottom execution bar.
+- Scrollable drawers and modals.
+- Correct keyboard behavior.
+- Readable chart labels.
+- Touch-friendly controls.
+
+Use the available viewport height correctly.
+
+Handle Android browser and installed-app display differences gracefully.
+
+23. Desktop and tablet refinement
+
+On larger screens:
+
+- Use available space efficiently.
+- Avoid excessively wide text blocks.
+- Use sensible chart and side-panel proportions.
+- Allow useful multi-column layouts.
+- Keep execution controls visible without crowding the chart.
+- Make advanced panels resizable or collapsible where appropriate.
+
+Do not force mobile layout rules onto desktop.
+
+24. Performance
+
+The UI must remain responsive during:
+
+- Live tick updates.
+- Chart redraws.
+- Symbol scanning.
+- AI requests.
+- Agent updates.
+- Open contract monitoring.
+- History synchronization.
+
+Avoid unnecessary React re-renders.
+
+Use memoization where it actually helps.
+
+Lazy-load expensive visualizations.
+
+Avoid rendering huge histories all at once.
+
+Keep chart rendering and trading-engine logic separate from cosmetic UI state.
+
+Do not sacrifice data freshness or execution reliability for visual effects.
+
+---
+
+PART 12 — ACCESSIBILITY AND USABILITY
+
+25. Accessibility requirements
+
+Implement:
+
+- Semantic headings.
+- Accessible button names.
+- Keyboard focus states.
+- Appropriate dialog roles.
+- Focus management for modals.
+- Escape-to-close where appropriate.
+- Accessible status announcements.
+- Adequate color contrast.
+- Non-color status indicators.
+- Larger touch targets.
+- Clear input labels and validation messages.
+
+Ensure controls are usable without relying exclusively on hover.
+
+26. Onboarding and contextual guidance
+
+Improve the existing onboarding tour.
+
+Introduce short contextual explanations for:
+
+- Demo versus Real account.
+- Manual versus autonomous trading.
+- Symbol rotation.
+- ACDE duration decisions.
+- HOLD conditions.
+- Contract history states.
+- Early selling.
+- Synchronization.
+
+Avoid showing the entire tutorial every time the app opens.
+
+Let users reopen onboarding from Help.
+
+Use simple language without removing technical accuracy.
+
+---
+
+PART 13 — NEW UI ENHANCEMENTS WORTH ADDING
+
+Implement the following only where they fit the existing architecture and genuinely improve usability.
+
+A. Customizable Terminal Layout
+
+Allow users to:
+
+- Collapse secondary panels.
+- Reorder suitable dashboard sections.
+- Choose compact or comfortable density.
+- Restore the default layout.
+- Persist layout preferences.
+
+Do not allow layout customization to hide critical risk or account-state warnings.
+
+B. Unified Activity Center
+
+Create one organized activity view for:
+
+- Autonomous decisions.
+- Symbol rotations.
+- Contract purchases.
+- Early sells.
+- Contract settlements.
+- Firebase synchronization.
+- Important warnings.
+- System errors.
+
+Use timestamps and meaningful event categories.
+
+Avoid duplicating existing audit logs unnecessarily.
+
+C. Command Palette
+
+Provide an optional quick command/search interface.
+
+Allow users to find:
+
+- Settings.
+- Navigation destinations.
+- Important tools.
+- Common configuration actions.
+
+Only expose actions the existing application already supports.
+
+D. Contextual Detail Panels
+
+Use expandable panels for:
+
+- Agent reasoning.
+- ASIRE ranking explanations.
+- ACDE duration reasoning.
+- Risk analysis.
+- Contract details.
+- Technical diagnostics.
+
+Keep the default screen readable.
+
+E. Better Empty States
+
+Create professional empty states for:
+
+- No open positions.
+- No history.
+- No market candidates.
+- No AI response.
+- No alerts.
+- No connection.
+- No saved drawings.
+
+Explain what the user can do next without suggesting that a trade must be placed.
+
+F. Notification Center
+
+Organize alerts by importance and category.
+
+Allow users to review previous alerts.
+
+Avoid repeating the same warning continuously.
+
+G. Data Freshness Indicators
+
+Make freshness understandable across the app.
+
+Distinguish:
+
+- Live.
+- Updating.
+- Delayed.
+- Stale.
+- Offline.
+- Unavailable.
+
+Never display a green LIVE indicator just because a component received an update from an unrelated source.
+
+---
+
+PART 14 — STRICT IMPLEMENTATION RULES
+
+27. Preserve application behavior
+
+This is a UI/UX enhancement stage.
+
+Do not rewrite:
+
+- Deriv authentication.
+- Balance synchronization.
+- Contract proposal and purchase.
+- Contract lifecycle.
+- Early selling.
+- ACDE calculations.
+- ASIRE decisions.
+- Risk governance.
+- Strategy engines.
+- Firebase persistence.
+- AI provider integrations.
+
+Do not alter trading thresholds or execution permissions as part of a visual redesign.
+
+If a UI improvement requires a data or interface change, make the smallest compatible change and explain it.
+
+28. Avoid duplicate components
+
+Before creating a new component, inspect whether an existing component can be improved.
+
+Reuse existing:
+
+- Drawers.
+- Modals.
+- Navigation.
+- Theme selector.
+- Chart tools.
+- Activity logs.
+- Telemetry.
+- Settings.
+- Status components.
+
+Extract reusable components only where it improves consistency and maintainability.
+
+29. Preserve real data
+
+All displayed values must come from actual application state.
+
+Do not invent:
+
+- Market prices.
+- Balance values.
+- Profit/loss.
+- Win rates.
+- AI confidence.
+- Symbol rankings.
+- Contract outcomes.
+- Connection states.
+
+Use appropriate loading and unavailable states.
+
+30. Implementation approach
+
+Work in controlled stages:
+
+Stage 1 — Audit and design foundation
+
+- Map existing screens.
+- Identify UI duplication and layout problems.
+- Establish design tokens.
+- Establish typography and spacing rules.
+- Define responsive behavior.
+
+Stage 2 — Navigation and Terminal
+
+- Refine Navbar.
+- Reorganize Terminal.
+- Improve market header.
+- Improve chart workspace.
+- Simplify the status ribbon.
+
+Stage 3 — Execution and positions
+
+- Refine TradeControls.
+- Improve MobileExecutionBar.
+- Improve active positions.
+- Redesign contract history presentation.
+
+Stage 4 — Intelligence and settings
+
+- Improve autonomy presentation.
+- Improve ASIRE visualization.
+- Improve AI and agent panels.
+- Reorganize SettingsDrawer and Quick Settings.
+
+Stage 5 — Polish and optimization
+
+- Theme consistency.
+- Animations.
+- Haptics.
+- Accessibility.
+- Responsive testing.
+- Performance improvements.
+
+Do not stop after changing colors. Complete the structural and usability improvements.
+
+---
+
+PART 15 — FINAL VALIDATION AND DELIVERABLES
+
+Test the finished application at mobile, tablet, and desktop widths.
+
+Verify:
+
+- All existing navigation actions still work.
+- All modals and drawers open and close correctly.
+- No content is hidden behind sticky bars.
+- No horizontal overflow.
+- Theme switching works throughout the application.
+- Mobile execution controls remain usable.
+- Chart interactions still work.
+- History remains readable and searchable.
+- Autonomous state is clearly communicated.
+- All account and connection warnings remain visible.
+- Existing functionality is preserved.
+- No unnecessary dependencies were added.
+- Build and TypeScript checks pass.
+
+Provide:
+
+1. UI audit findings.
+2. New information architecture.
+3. Exact files modified.
+4. Components redesigned.
+5. New reusable components, if any.
+6. Mobile improvements.
+7. Desktop improvements.
+8. Theme and accessibility improvements.
+9. Performance optimizations.
+10. Build and validation results.
+11. Any remaining limitations.
+
+FINAL DESIGN DIRECTION
+
+SBAtomic 4.1 should feel like a modern professional trading terminal with an intelligent autonomous operating layer.
+
+It should be visually sophisticated, but not visually noisy.
+
+The chart should have room to breathe. Execution should be straightforward. Autonomous decisions should be understandable. Contract history should be trustworthy and easy to inspect. Advanced features should remain accessible without overwhelming the primary workspace.
+
+The goal is a more organized, intelligent, premium-feeling application — not simply a more colorful one.

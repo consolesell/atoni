@@ -1,4 +1,5 @@
 import { SyncStatus } from '../types/trading';
+import { isTerminalTradeResult } from './contractLifecycle';
 import { db, doc, getDoc, handleFirestoreError, OperationType, setDoc } from './firebase';
 import { containsSecretFields, sanitizeForPersistence } from './securitySanitizer';
 
@@ -157,7 +158,7 @@ export class FirebaseSyncManager {
   }): Promise<{ queued: boolean; status: SyncStatus; sanitizedPayload: Record<string, any> }> {
     const updatedAt = params.updatedAt ?? Date.now();
     const version = params.version ?? 1;
-    const sanitizedPayload = sanitizeForPersistence({
+    const sanitizedPayload: Record<string, any> = sanitizeForPersistence<Record<string, any>>({
       ...params.data,
       uid: params.uid || 'local',
       updatedAt,
@@ -190,6 +191,14 @@ export class FirebaseSyncManager {
 
     if (existingIdx !== -1) {
       const existing = this.queue[existingIdx];
+      // Terminal trade protection: never let an OPEN/PENDING update overwrite a queued terminal settlement
+      if (
+        params.collectionName === 'tradingHistory' &&
+        isTerminalTradeResult(existing.data?.result) &&
+        !isTerminalTradeResult(sanitizedPayload.result)
+      ) {
+        return { queued: false, status: this.status, sanitizedPayload };
+      }
       // Version & timestamp conflict check locally before queuing
       if (
         existing.version > nextItem.version ||
@@ -235,9 +244,18 @@ export class FirebaseSyncManager {
 
         const pathSegments = ['users', item.uid, item.collectionName, item.docId];
         try {
-          // Conflict resolution against remote timestamp/version
+          // Conflict resolution against remote timestamp/version & terminal state
           const remote = await this.transport.readDoc(pathSegments);
           if (remote) {
+            if (
+              item.collectionName === 'tradingHistory' &&
+              isTerminalTradeResult(remote.result) &&
+              !isTerminalTradeResult(item.data?.result)
+            ) {
+              // Remote already has terminal settlement; never revert to OPEN/PENDING
+              syncedCount += 1;
+              continue;
+            }
             const remoteVersion = Number(remote.version ?? 0);
             const remoteUpdated = Number(remote.updatedAt ?? 0);
             if (

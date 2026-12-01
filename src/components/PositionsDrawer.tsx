@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { TradeRecord } from '../types/trading';
 import {
   TrendingUp,
@@ -9,18 +9,29 @@ import {
   Sparkles,
   ChevronDown,
   ChevronUp,
-  ExternalLink,
   ShieldCheck,
-  Zap,
+  Search,
+  Download,
+  History,
+  Activity,
 } from 'lucide-react';
 import { sound } from '../lib/soundEngine';
 import { formatDurationLabel } from '../lib/adaptiveDurationEngine';
+import { formatMoney, formatSignedMoney } from '../lib/currency';
+import { triggerHaptic } from '../lib/haptics';
+import {
+  getCanonicalTradeKey,
+  isEarlySoldTrade,
+  isSettledClosedResult,
+  isWinningTrade,
+} from '../lib/contractLifecycle';
 import {
   calculateDerivRealtimePnL,
   aggregateOpenTradesPnL,
   formatPnL,
   formatPnLPercentage,
 } from '../lib/derivPnL';
+import { EmptyState } from './ui/EmptyState';
 
 interface PositionsDrawerProps {
   openTrades: TradeRecord[];
@@ -31,6 +42,30 @@ interface PositionsDrawerProps {
   decimals?: number;
   currency?: string;
   balance?: number;
+}
+
+type HistoryOutcomeFilter = 'ALL' | 'WIN' | 'LOSS' | 'EARLY_SOLD';
+type HistoryDateFilter = 'ALL' | 'TODAY' | '7D';
+type HistorySortMode = 'NEWEST' | 'BEST_PNL' | 'WORST_PNL';
+
+const HISTORY_PAGE_SIZE = 20;
+
+function formatRemainingCountdown(expiryMs: number, nowMs: number): string {
+  const diffSec = Math.max(0, Math.round((expiryMs - nowMs) / 1000));
+  if (diffSec === 0) return 'Settling';
+  if (diffSec < 60) return `${diffSec}s`;
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  if (mins < 60) return `${mins}m ${secs.toString().padStart(2, '0')}s`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ${mins % 60}m`;
+}
+
+function getTradeTimestampMs(ts: string | number | undefined): number {
+  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
+  if (!ts) return 0;
+  const parsed = Date.parse(ts);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
@@ -47,14 +82,46 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
   const [expandedTradeId, setExpandedTradeId] = useState<string | null>(null);
   const [exitingTradeIds, setExitingTradeIds] = useState<Set<string>>(new Set());
   const [justSettledIds, setJustSettledIds] = useState<Set<string>>(new Set());
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // History controls
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [outcomeFilter, setOutcomeFilter] = useState<HistoryOutcomeFilter>('ALL');
+  const [dateFilter, setDateFilter] = useState<HistoryDateFilter>('ALL');
+  const [sortMode, setSortMode] = useState<HistorySortMode>('NEWEST');
+  const [visibleHistoryCount, setVisibleHistoryCount] = useState(HISTORY_PAGE_SIZE);
+
   const prevClosedCountRef = useRef(closedTrades.length);
 
-  // Track newly closed trades to trigger subtle, performant exit feedback animations
+  // Live 1s countdown ticker only while there are open positions with confirmed broker expiry
+  const hasTimedOpenTrades = openTrades.some((t) => typeof t.brokerConfirmedExpiryMs === 'number');
+  useEffect(() => {
+    if (!hasTimedOpenTrades || activeTab !== 'open') return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasTimedOpenTrades, activeTab]);
+
+  // Clear stale exiting flags once trade settles or leaves openTrades
+  useEffect(() => {
+    const openKeys = new Set(openTrades.map((t) => getCanonicalTradeKey(t) || t.id));
+    setExitingTradeIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (openKeys.has(id)) next.add(id);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [openTrades]);
+
+  // Track newly closed trades to highlight recent settlements
   useEffect(() => {
     if (closedTrades.length > prevClosedCountRef.current) {
       const newlyAddedCount = closedTrades.length - prevClosedCountRef.current;
       const newlyAdded = closedTrades.slice(0, newlyAddedCount);
-      const newIds = newlyAdded.map((t) => t.id);
+      const newIds = newlyAdded.map((t) => getCanonicalTradeKey(t) || t.id);
 
       setJustSettledIds((prev) => {
         const next = new Set(prev);
@@ -62,7 +129,6 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
         return next;
       });
 
-      // Clear the exit animation highlight after 4.5 seconds
       const timer = setTimeout(() => {
         setJustSettledIds((prev) => {
           const next = new Set(prev);
@@ -78,43 +144,153 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
     }
   }, [closedTrades]);
 
+  // Reset pagination when filters change
+  useEffect(() => {
+    setVisibleHistoryCount(HISTORY_PAGE_SIZE);
+  }, [historyQuery, outcomeFilter, dateFilter, sortMode]);
+
   const handleEarlyExitClick = (tradeId: string) => {
     setExitingTradeIds((prev) => new Set(prev).add(tradeId));
+    triggerHaptic('medium');
     sound.play('click');
     onEarlyExit(tradeId);
   };
 
-  // Stats calculation
-  const wins = closedTrades.filter((t) => t.result === 'WIN').length;
-  const total = closedTrades.length;
-  const winRate = total > 0 ? (wins / total) * 100 : 0;
-  const netPnL = closedTrades.reduce((sum, t) => sum + (t.profit || 0), 0);
-
   const toggleExpand = (id: string) => {
     setExpandedTradeId((prev) => (prev === id ? null : id));
+    triggerHaptic('light');
     sound.play('click');
   };
 
+  // Filtered & sorted history
+  const filteredHistory = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase();
+    const now = Date.now();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayMs = startOfToday.getTime();
+    const sevenDaysMs = now - 7 * 24 * 60 * 60 * 1000;
+
+    const list = closedTrades.filter((trade) => {
+      const tradeMs = getTradeTimestampMs(trade.timestamp);
+      if (dateFilter === 'TODAY' && tradeMs < todayMs) return false;
+      if (dateFilter === '7D' && tradeMs < sevenDaysMs) return false;
+
+      if (outcomeFilter === 'WIN' && !isWinningTrade(trade)) return false;
+      if (outcomeFilter === 'LOSS' && isWinningTrade(trade)) return false;
+      if (outcomeFilter === 'EARLY_SOLD' && !isEarlySoldTrade(trade)) return false;
+
+      if (q) {
+        const haystack = [
+          trade.symbol,
+          trade.contract_id ? String(trade.contract_id) : '',
+          trade.exitReason || '',
+          trade.mode || '',
+          trade.result || '',
+          trade.decision || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sorted = [...list];
+    if (sortMode === 'NEWEST') {
+      sorted.sort((a, b) => getTradeTimestampMs(b.timestamp) - getTradeTimestampMs(a.timestamp));
+    } else if (sortMode === 'BEST_PNL') {
+      sorted.sort((a, b) => (b.profit || 0) - (a.profit || 0));
+    } else if (sortMode === 'WORST_PNL') {
+      sorted.sort((a, b) => (a.profit || 0) - (b.profit || 0));
+    }
+    return sorted;
+  }, [closedTrades, historyQuery, outcomeFilter, dateFilter, sortMode]);
+
+  const visibleHistory = filteredHistory.slice(0, visibleHistoryCount);
+
+  // Accurate ledger stats
+  const overallSettled = closedTrades.filter((t) => isSettledClosedResult(t.result));
+  const filteredSettled = filteredHistory.filter((t) => isSettledClosedResult(t.result));
+  const ledgerSource =
+    historyQuery || outcomeFilter !== 'ALL' || dateFilter !== 'ALL' ? filteredSettled : overallSettled;
+  const wins = ledgerSource.filter((t) => isWinningTrade(t)).length;
+  const total = ledgerSource.length;
+  const winRate = total > 0 ? (wins / total) * 100 : 0;
+  const netPnL = ledgerSource.reduce((sum, t) => sum + (t.profit || 0), 0);
+
+  const handleExportCSV = () => {
+    const header = [
+      'Timestamp',
+      'Symbol',
+      'Direction',
+      'ContractID',
+      'Mode',
+      'Stake',
+      'EntryPrice',
+      'ExitPrice',
+      'Profit',
+      'Result',
+      'RequestedDuration',
+      'ExitReason',
+    ];
+    const escapeCell = (val: unknown) => {
+      const str = String(val ?? '').replace(/"/g, '""');
+      return `"${str}"`;
+    };
+    const rows = filteredHistory.map((t) => [
+      new Date(t.timestamp).toISOString(),
+      t.symbol,
+      t.decision,
+      t.contract_id ?? '',
+      t.mode,
+      t.amount,
+      t.entryPrice,
+      t.exitPrice ?? '',
+      t.profit,
+      t.result,
+      formatDurationLabel(
+        t.requestedDuration ?? t.duration,
+        t.requestedDurationUnit ?? t.durationUnit ?? 'minutes'
+      ),
+      t.exitReason ?? '',
+    ]);
+    const csv = [header.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `sbatomic-history-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    triggerHaptic('light');
+  };
+
   return (
-    <div className="flex flex-col gap-3 p-3.5 sm:p-5 bg-slate-900/90 border border-slate-800 rounded-2xl shadow-xl backdrop-blur-md">
-      {/* Header with Segmented Active / Settled Tab */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800 pb-3">
-        <div className="flex items-center gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-slate-800">
+    <div className="flex flex-col gap-3 p-3.5 sm:p-5 surface-card border border-theme rounded-2xl shadow-lg backdrop-blur-md">
+      {/* Header with Active / History Segmented Tabs & Ledger Summary */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-theme pb-3">
+        <div className="flex items-center gap-1 surface-muted p-1 rounded-xl border border-theme" role="tablist">
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'open'}
             onClick={() => {
               setActiveTab('open');
+              triggerHaptic('light');
               sound.play('click');
             }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-all flex items-center gap-1.5 ${
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-all flex items-center gap-1.5 ${
               activeTab === 'open'
                 ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
+                : 'text-theme-secondary hover:text-theme-primary'
             }`}
           >
-            <span>ACTIVE</span>
+            <Activity className="w-3.5 h-3.5" />
+            <span>Active</span>
             <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                activeTab === 'open' ? 'bg-slate-900 text-cyan-400' : 'bg-slate-800 text-slate-400'
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
+                activeTab === 'open' ? 'bg-slate-950/20 text-slate-950' : 'surface-card text-theme-secondary'
               }`}
             >
               {openTrades.length}
@@ -122,48 +298,50 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
           </button>
 
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'history'}
             onClick={() => {
               setActiveTab('history');
+              triggerHaptic('light');
               sound.play('click');
             }}
-            className={`relative px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-all flex items-center gap-1.5 ${
+            className={`relative min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-all flex items-center gap-1.5 ${
               activeTab === 'history'
                 ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
+                : 'text-theme-secondary hover:text-theme-primary'
             }`}
           >
-            <span>HISTORY</span>
+            <History className="w-3.5 h-3.5" />
+            <span>History</span>
             <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                activeTab === 'history' ? 'bg-slate-900 text-cyan-400' : 'bg-slate-800 text-slate-400'
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
+                activeTab === 'history' ? 'bg-slate-950/20 text-slate-950' : 'surface-card text-theme-secondary'
               }`}
             >
               {closedTrades.length}
             </span>
             {justSettledIds.size > 0 && activeTab === 'open' && (
-              <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
-              </span>
+              <span className="w-2 h-2 rounded-full bg-emerald-400" title="New contract settled" />
             )}
           </button>
         </div>
 
-        {/* Segmented Stats Header */}
+        {/* Summary Metrics */}
         {activeTab === 'open' ? (
           (() => {
             const openStats = aggregateOpenTradesPnL(openTrades, currentPrice);
             return (
-              <div className="flex items-center gap-3 text-xs font-mono">
+              <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-slate-500">Unrealized P&L:</span>
+                  <span className="text-theme-muted">Unrealized:</span>
                   <span
                     className={`font-black ${
                       openStats.totalProfit > 0
                         ? 'text-emerald-400'
                         : openStats.totalProfit < 0
                         ? 'text-rose-400'
-                        : 'text-slate-300'
+                        : 'text-theme-primary'
                     }`}
                   >
                     {formatPnL(openStats.totalProfit, currency)}{' '}
@@ -174,45 +352,43 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                 </div>
                 {openTrades.length > 0 && (
                   <div className="hidden sm:flex items-center gap-1">
-                    <span className="text-slate-500">Resale:</span>
-                    <span className="font-bold text-cyan-300 font-mono">
-                      ${openStats.totalResaleValue.toFixed(2)}
+                    <span className="text-theme-muted">Resale:</span>
+                    <span className="font-bold text-cyan-400">
+                      {formatMoney(openStats.totalResaleValue, currency)}
                     </span>
                   </div>
                 )}
-                {typeof balance === 'number' && (
-                  <div className="hidden md:flex items-center gap-1 pl-2 border-l border-slate-800">
-                    <span className="text-slate-500">Live Bal:</span>
-                    <span className="font-bold text-slate-200">${balance.toFixed(2)}</span>
+                {typeof balance === 'number' && Number.isFinite(balance) && (
+                  <div className="hidden md:flex items-center gap-1 pl-2 border-l border-theme">
+                    <span className="text-theme-muted">Balance:</span>
+                    <span className="font-bold text-theme-primary">{formatMoney(balance, currency)}</span>
                   </div>
                 )}
               </div>
             );
           })()
         ) : (
-          <div className="flex items-center gap-3 text-xs font-mono">
+          <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
             <div className="flex items-center gap-1">
-              <span className="text-slate-500">Win Rate:</span>
-              <span className={`font-bold ${winRate >= 50 ? 'text-emerald-400' : 'text-slate-300'}`}>
+              <span className="text-theme-muted">Settled:</span>
+              <span className="font-bold text-theme-primary">{total}</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <span className="text-theme-muted">Win Rate:</span>
+              <span className={`font-bold ${winRate >= 50 ? 'text-emerald-400' : 'text-theme-primary'}`}>
                 {winRate.toFixed(1)}%
               </span>
             </div>
             <div className="flex items-center gap-1">
-              <span className="text-slate-500">Net P&L:</span>
+              <span className="text-theme-muted">Net P&L:</span>
               <span
                 className={`font-black ${
-                  netPnL > 0 ? 'text-emerald-400' : netPnL < 0 ? 'text-rose-400' : 'text-slate-300'
+                  netPnL > 0 ? 'text-emerald-400' : netPnL < 0 ? 'text-rose-400' : 'text-theme-primary'
                 }`}
               >
-                {netPnL >= 0 ? `+$${netPnL.toFixed(2)}` : `-$${Math.abs(netPnL).toFixed(2)}`}
+                {formatSignedMoney(netPnL, currency)}
               </span>
             </div>
-            {typeof balance === 'number' && (
-              <div className="hidden md:flex items-center gap-1 pl-2 border-l border-slate-800">
-                <span className="text-slate-500">Live Bal:</span>
-                <span className="font-bold text-slate-200">${balance.toFixed(2)}</span>
-              </div>
-            )}
           </div>
         )}
       </div>
@@ -221,33 +397,50 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
       {activeTab === 'open' && (
         <div className="flex flex-col gap-2">
           {openTrades.length === 0 ? (
-            <div className="p-6 text-center text-xs font-mono text-slate-500 italic bg-slate-950/40 rounded-xl border border-slate-800/60">
-              No active open positions. Execute a Rise/Fall contract or enable Auto-Bot.
-            </div>
+            <EmptyState
+              icon={Activity}
+              title="No active open positions"
+              description="Execute a Rise or Fall contract from the deck or enable the Auto-Bot to monitor live positions."
+            />
           ) : (
             openTrades.map((trade, i) => {
-              const tradeId = trade.id || `open_${i}`;
+              const tradeId = getCanonicalTradeKey(trade) || `open_${i}`;
               const isCall = trade.decision.includes('BUY') || trade.decision.includes('CALL');
               const livePnL = calculateDerivRealtimePnL(trade, currentPrice);
               const isExpanded = expandedTradeId === tradeId;
-              const isExiting = exitingTradeIds.has(tradeId);
+              const isExiting = exitingTradeIds.has(tradeId) || exitingTradeIds.has(trade.id);
+              const hasExpiry = typeof trade.brokerConfirmedExpiryMs === 'number';
+              const expiryCountdown = hasExpiry
+                ? formatRemainingCountdown(trade.brokerConfirmedExpiryMs!, nowMs)
+                : null;
+              const tradeStartMs = getTradeTimestampMs(trade.timestamp);
+              const totalContractMs =
+                hasExpiry && tradeStartMs > 0
+                  ? Math.max(1000, trade.brokerConfirmedExpiryMs! - tradeStartMs)
+                  : null;
+              const progressPct =
+                totalContractMs && hasExpiry && tradeStartMs > 0
+                  ? Math.min(100, Math.max(0, ((nowMs - tradeStartMs) / totalContractMs) * 100))
+                  : null;
 
               return (
                 <div
                   key={tradeId}
-                  className={`border rounded-xl overflow-hidden transition-all duration-300 ${
+                  className={`border rounded-xl overflow-hidden transition-all duration-200 ${
                     isExiting
-                      ? 'bg-amber-950/20 border-amber-500/60 ring-1 ring-amber-500/30 opacity-80'
-                      : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
+                      ? 'bg-amber-500/10 border-amber-500/60 opacity-85'
+                      : 'surface-muted border-theme hover:border-cyan-500/40'
                   }`}
                 >
-                  <div
+                  <button
+                    type="button"
                     onClick={() => toggleExpand(tradeId)}
-                    className="p-3 flex items-center justify-between gap-2.5 cursor-pointer"
+                    aria-expanded={isExpanded}
+                    className="w-full text-left p-3 flex items-center justify-between gap-2.5 cursor-pointer"
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <div
-                        className={`p-1.5 rounded-lg border ${
+                        className={`p-1.5 rounded-lg border shrink-0 ${
                           isCall
                             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                             : 'bg-rose-500/10 border-rose-500/30 text-rose-400'
@@ -255,189 +448,181 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                       >
                         {isCall ? <TrendingUp className="w-4 h-4" /> : <TrendingDown className="w-4 h-4" />}
                       </div>
-                      <div>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-xs text-slate-100 font-mono">
-                            {trade.symbol}
-                          </span>
+
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap text-xs font-mono">
+                          <span className="font-bold text-theme-primary">{trade.symbol}</span>
                           <span
-                            className={`text-[9px] font-mono font-bold px-1.5 py-0.2 rounded border ${
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border tabular-nums ${
                               isCall
                                 ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
                                 : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
                             }`}
                           >
-                            {isCall ? '↑ RISE' : '↓ FALL'} (${trade.amount})
+                            {isCall ? 'RISE' : 'FALL'} · {formatMoney(trade.amount, currency)}
                           </span>
                           {trade.isDerivRealTime ? (
-                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded border bg-cyan-500/15 text-cyan-300 border-cyan-500/35 flex items-center gap-1">
-                              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
-                              <span>DERIV LIVE</span>
-                              {trade.contract_id && (
-                                <span className="text-slate-400 font-normal">#{trade.contract_id}</span>
-                              )}
+                            <span className="text-[10px] text-cyan-400 font-semibold tabular-nums">
+                              · Live {trade.contract_id ? `#${trade.contract_id}` : ''}
                             </span>
                           ) : (
-                            <span className="text-[9px] font-mono font-medium px-1.5 py-0.2 rounded border bg-slate-800 text-slate-400 border-slate-700">
-                              AWAITING POC
+                            <span className="text-[10px] text-theme-muted">· Syncing POC</span>
+                          )}
+                          {expiryCountdown && (
+                            <span className="text-[10px] font-semibold text-amber-300 flex items-center gap-1 tabular-nums">
+                              · <Clock className="w-3 h-3" /> {expiryCountdown}
                             </span>
                           )}
                           {isExiting && (
-                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded border bg-amber-500/20 text-amber-300 border-amber-500/40 flex items-center gap-1 animate-pulse">
-                              <span className="w-2 h-2 border-2 border-amber-300 border-t-transparent rounded-full animate-spin" />
-                              <span>CLOSING...</span>
-                            </span>
+                            <span className="text-[10px] font-bold text-amber-300">· Closing…</span>
                           )}
                           {trade.trailingStopEnabled && (
-                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded border bg-amber-500/15 text-amber-300 border-amber-500/35 flex items-center gap-1">
-                              <ShieldCheck className="w-2.5 h-2.5 text-amber-400" />
-                              <span>TSL: {trade.currentTrailingStopPrice?.toFixed(decimals)}</span>
-                              {trade.lockedInProfit && trade.lockedInProfit > 0 ? (
-                                <span className="text-emerald-300 font-black">
-                                  (+${trade.lockedInProfit.toFixed(2)})
-                                </span>
-                              ) : null}
+                            <span className="text-[10px] text-amber-300 font-semibold tabular-nums">
+                              · TSL {trade.currentTrailingStopPrice?.toFixed(decimals)}
+                              {trade.lockedInProfit && trade.lockedInProfit > 0
+                                ? ` (${formatSignedMoney(trade.lockedInProfit, currency)})`
+                                : ''}
                             </span>
                           )}
                           {trade.profitLockTriggered && trade.profitLockSecuredAmount && trade.profitLockSecuredAmount > 0 && (
-                            <span className="text-[9px] font-mono font-black px-1.5 py-0.2 rounded border bg-emerald-500/20 text-emerald-300 border-emerald-500/50 flex items-center gap-1 animate-pulse">
-                              <span>🔒 LOCKED: +${trade.profitLockSecuredAmount.toFixed(2)}</span>
+                            <span className="text-[10px] font-bold text-emerald-400 tabular-nums">
+                              · Locked {formatSignedMoney(trade.profitLockSecuredAmount, currency)}
                             </span>
                           )}
                           {trade.earlyExitDecision && (
                             <span
                               title={trade.earlyExitReason || ''}
-                              className={`text-[9px] font-mono font-bold px-1.5 py-0.2 rounded border ${
+                              className={`text-[10px] font-bold ${
                                 trade.earlyExitDecision === 'SELL'
-                                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/50'
+                                  ? 'text-rose-400'
                                   : trade.earlyExitDecision === 'PROTECT'
-                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                                  : trade.earlyExitDecision === 'MONITOR'
-                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                                  : 'bg-slate-800 text-slate-300 border-slate-700'
+                                  ? 'text-emerald-400'
+                                  : 'text-amber-300'
                               }`}
                             >
-                              EXIT: {trade.earlyExitDecision}
+                              · Exit: {trade.earlyExitDecision}
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 mt-0.5">
-                          <span>Entry: {trade.entryPrice.toFixed(decimals)}</span>
-                          <span>•</span>
-                          <span>Now: {currentPrice.toFixed(decimals)}</span>
-                          <span>•</span>
+
+                        <div className="text-[10px] text-theme-secondary font-mono flex items-center gap-2 mt-0.5 tabular-nums flex-wrap">
+                          <span>Entry {trade.entryPrice.toFixed(decimals)}</span>
+                          <span>·</span>
+                          <span>Now {currentPrice.toFixed(decimals)}</span>
+                          <span>·</span>
                           <span className={livePnL.isITM ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
                             Δ {currentPrice >= trade.entryPrice ? '+' : ''}{(currentPrice - trade.entryPrice).toFixed(decimals)}
                           </span>
-                          {trade.trailingStopEnabled && trade.currentTrailingStopPrice && (
-                            <>
-                              <span>•</span>
-                              <span className="text-amber-400/90 font-medium">
-                                Offset: {Math.abs(currentPrice - trade.currentTrailingStopPrice).toFixed(decimals)}
-                              </span>
-                            </>
-                          )}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      <div className="text-right font-mono">
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="text-right font-mono tabular-nums">
                         <div
-                          className={`text-xs font-black transition-colors ${
+                          className={`text-xs font-black ${
                             livePnL.profit > 0
                               ? 'text-emerald-400'
                               : livePnL.profit < 0
                               ? 'text-rose-400'
-                              : 'text-slate-300'
+                              : 'text-theme-primary'
                           }`}
                         >
                           {formatPnL(livePnL.profit, currency)}
                         </div>
-                        <div className="text-[9px] font-semibold flex items-center justify-end gap-1">
-                          <span className={livePnL.profit >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                        <div className="text-[10px] font-semibold flex items-center justify-end gap-1">
+                          <span className={livePnL.profit >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                             {formatPnLPercentage(livePnL.profitPercentage)}
                           </span>
-                          <span className="text-slate-500">
-                            {livePnL.isITM ? '• ITM' : '• OTM'}
-                          </span>
+                          <span className="text-theme-muted">· {livePnL.isITM ? 'ITM' : 'OTM'}</span>
                         </div>
                       </div>
                       {isExpanded ? (
-                        <ChevronUp className="w-4 h-4 text-slate-500" />
+                        <ChevronUp className="w-4 h-4 text-theme-muted" />
                       ) : (
-                        <ChevronDown className="w-4 h-4 text-slate-500" />
+                        <ChevronDown className="w-4 h-4 text-theme-muted" />
                       )}
                     </div>
-                  </div>
+                  </button>
 
-                  {/* Expanded Row */}
+                  {progressPct !== null && (
+                    <div className="w-full h-1 bg-slate-800/40">
+                      <div
+                        className="h-full bg-cyan-500/70 transition-all duration-500"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                  )}
+
                   {isExpanded && (
-                    <div className="px-3.5 py-2.5 bg-slate-900/90 border-t border-slate-800/80 flex flex-col gap-2 text-xs font-mono">
-                      <div className="flex flex-wrap items-center justify-between gap-3 text-slate-400 text-[11px]">
+                    <div className="px-3.5 py-3 surface-card border-t border-theme flex flex-col gap-2.5 text-xs font-mono">
+                      <div className="flex flex-wrap items-center justify-between gap-3 text-theme-secondary text-[11px] tabular-nums">
                         <div className="flex flex-wrap items-center gap-3">
                           <span>
                             Requested:{' '}
-                            <strong className="text-slate-200">
+                            <strong className="text-theme-primary">
                               {formatDurationLabel(
                                 trade.requestedDuration ?? trade.duration,
                                 trade.requestedDurationUnit ?? trade.durationUnit ?? 'minutes'
                               )}
                             </strong>
                           </span>
-                          {trade.brokerConfirmedExpiryMs && (
+                          {hasExpiry && (
                             <span>
                               Broker Expiry:{' '}
-                              <strong className="text-cyan-300">
-                                {new Date(trade.brokerConfirmedExpiryMs).toLocaleTimeString()}
+                              <strong className="text-cyan-400">
+                                {new Date(trade.brokerConfirmedExpiryMs!).toLocaleTimeString()}
                               </strong>
                             </span>
                           )}
                           {trade.chartTimeframeSeconds && (
-                            <span>Chart TF: {trade.chartTimeframeSeconds}s</span>
+                            <span>Chart: {trade.chartTimeframeSeconds}s</span>
                           )}
                           <span>
-                            Resale Cashout: <strong className="text-cyan-300 font-mono">${livePnL.resaleValue.toFixed(2)}</strong>
+                            Resale Value:{' '}
+                            <strong className="text-cyan-400">
+                              {formatMoney(livePnL.resaleValue, currency)}
+                            </strong>
                           </span>
-                          <span>Entry Time: {new Date(trade.timestamp).toLocaleTimeString()}</span>
+                          <span>Entry: {new Date(trade.timestamp).toLocaleTimeString()}</span>
                         </div>
 
                         <button
+                          type="button"
                           onClick={() => handleEarlyExitClick(tradeId)}
                           disabled={isExiting || !trade.contract_id || trade.isValidToSell !== true}
                           title={
                             !trade.contract_id
                               ? 'Awaiting Deriv contract confirmation'
                               : trade.isValidToSell !== true
-                              ? 'Awaiting Deriv is_valid_to_sell confirmation or contract cannot be resold'
+                              ? 'Resale unavailable for this contract or awaiting broker sellability'
                               : 'Sell contract at current Deriv bid price'
                           }
-                          className={`px-3 py-1 rounded-lg text-xs font-mono transition-colors flex items-center gap-1.5 ${
+                          className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-colors flex items-center gap-1.5 ${
                             isExiting
-                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 opacity-70 cursor-wait'
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 cursor-wait'
                               : !trade.contract_id || trade.isValidToSell !== true
-                              ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed opacity-60'
+                              ? 'surface-muted text-theme-muted border border-theme cursor-not-allowed opacity-70'
                               : 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40'
                           }`}
                         >
                           {isExiting ? (
                             <>
-                              <div className="w-2.5 h-2.5 border-2 border-amber-300 border-t-transparent rounded-full animate-spin" />
-                              <span>Closing...</span>
+                              <span className="w-3 h-3 border-2 border-amber-300 border-t-transparent rounded-full animate-spin" />
+                              <span>Closing…</span>
                             </>
                           ) : !trade.contract_id ? (
-                            <span>Awaiting Contract...</span>
+                            <span>Awaiting Contract…</span>
                           ) : trade.isValidToSell !== true ? (
                             <span>Resale Unavailable</span>
                           ) : (
-                            <span>Early Close (${livePnL.resaleValue.toFixed(2)})</span>
+                            <span>Early Close ({formatMoney(livePnL.resaleValue, currency)})</span>
                           )}
                         </button>
                       </div>
 
-                      {/* Duration Adjustment & Early Selling Evaluation Reason */}
                       {trade.durationAdjustmentReason && (
-                        <div className="pt-1 text-[10px] font-mono text-amber-300 bg-amber-950/30 px-2 py-1 rounded border border-amber-500/30">
+                        <div className="text-[11px] text-amber-300 bg-amber-500/10 px-2.5 py-1.5 rounded-lg border border-amber-500/30">
                           Adjusted from{' '}
                           {formatDurationLabel(
                             trade.originalRequestedDuration ?? trade.duration,
@@ -447,31 +632,43 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                         </div>
                       )}
                       {trade.earlyExitReason && (
-                        <div className="pt-1.5 text-[10px] font-mono text-cyan-300/90 bg-slate-950/50 px-2 py-1.5 rounded border border-slate-800">
+                        <div className="text-[11px] text-cyan-300 surface-muted px-2.5 py-1.5 rounded-lg border border-theme">
                           Early-Exit Policy ({trade.earlyExitDecision || 'MONITOR'}): {trade.earlyExitReason}
                         </div>
                       )}
-                      {/* Trailing Stop Deep Breakdown */}
                       {trade.trailingStopEnabled && (
-                        <div className="pt-2 border-t border-slate-800/60 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] bg-slate-950/60 p-2 rounded-lg border border-amber-500/20">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] surface-muted p-2.5 rounded-lg border border-amber-500/25 tabular-nums">
                           <div>
-                            <span className="text-slate-500 block">Initial Stop:</span>
-                            <span className="text-slate-300 font-bold">{trade.initialStopPrice?.toFixed(decimals) || '--'}</span>
-                          </div>
-                          <div>
-                            <span className="text-slate-500 block">Trailing Stop:</span>
-                            <span className="text-amber-400 font-bold">{trade.currentTrailingStopPrice?.toFixed(decimals) || '--'}</span>
-                          </div>
-                          <div>
-                            <span className="text-slate-500 block">Peak Price:</span>
-                            <span className="text-cyan-300 font-bold">
-                              {(isCall ? trade.highestFavorablePrice : trade.lowestFavorablePrice)?.toFixed(decimals) || trade.entryPrice.toFixed(decimals)}
+                            <span className="text-theme-muted block">Initial Stop</span>
+                            <span className="text-theme-primary font-bold">
+                              {trade.initialStopPrice?.toFixed(decimals) || '--'}
                             </span>
                           </div>
                           <div>
-                            <span className="text-slate-500 block">Locked Profit:</span>
-                            <span className={`font-black ${trade.lockedInProfit && trade.lockedInProfit > 0 ? 'text-emerald-400' : 'text-slate-400'}`}>
-                              {trade.lockedInProfit && trade.lockedInProfit > 0 ? `+$${trade.lockedInProfit.toFixed(2)}` : '$0.00'}
+                            <span className="text-theme-muted block">Trailing Stop</span>
+                            <span className="text-amber-400 font-bold">
+                              {trade.currentTrailingStopPrice?.toFixed(decimals) || '--'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-theme-muted block">Peak Price</span>
+                            <span className="text-cyan-400 font-bold">
+                              {(isCall ? trade.highestFavorablePrice : trade.lowestFavorablePrice)?.toFixed(decimals) ||
+                                trade.entryPrice.toFixed(decimals)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-theme-muted block">Locked Profit</span>
+                            <span
+                              className={`font-black ${
+                                trade.lockedInProfit && trade.lockedInProfit > 0
+                                  ? 'text-emerald-400'
+                                  : 'text-theme-secondary'
+                              }`}
+                            >
+                              {trade.lockedInProfit && trade.lockedInProfit > 0
+                                ? formatSignedMoney(trade.lockedInProfit, currency)
+                                : formatMoney(0, currency)}
                             </span>
                           </div>
                         </div>
@@ -485,193 +682,289 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
         </div>
       )}
 
-      {/* Tab 2: Settled Trades History */}
+      {/* Tab 2: Full-Featured Contract History */}
       {activeTab === 'history' && (
-        <div className="flex flex-col gap-2 max-h-72 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-800">
-          {closedTrades.length === 0 ? (
-            <div className="p-6 text-center text-xs font-mono text-slate-500 italic bg-slate-950/40 rounded-xl border border-slate-800/60">
-              No historical trades settled yet.
-            </div>
-          ) : (
-            closedTrades.map((trade, i) => {
-              const tradeId = trade.id || `closed_${i}`;
-              const isWin = trade.result === 'WIN';
-              const isCall = trade.decision.includes('BUY') || trade.decision.includes('CALL');
-              const isExpanded = expandedTradeId === tradeId;
-              const isJustSettled = justSettledIds.has(tradeId);
+        <div className="flex flex-col gap-3">
+          {/* Search, Outcome Filters, Date Range, Sort & CSV Export */}
+          <div className="flex flex-col gap-2 surface-muted p-2.5 rounded-xl border border-theme">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px]">
+                <Search className="w-3.5 h-3.5 text-theme-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={historyQuery}
+                  onChange={(e) => setHistoryQuery(e.target.value)}
+                  placeholder="Search symbol, contract ID, mode, or reason..."
+                  aria-label="Search contract history"
+                  className="w-full min-h-[36px] pl-8 pr-3 py-1.5 rounded-lg surface-card border border-theme text-xs font-mono text-theme-primary placeholder:text-theme-muted focus:border-cyan-500 outline-none"
+                />
+              </div>
 
-              return (
-                <div
-                  key={tradeId}
-                  className={`border rounded-xl overflow-hidden transition-all duration-300 text-xs font-mono ${
-                    isJustSettled
-                      ? isWin
-                        ? 'animate-trade-in animate-settle-win bg-emerald-950/25 border-emerald-500/70 shadow-lg shadow-emerald-950/50 ring-1 ring-emerald-500/40'
-                        : 'animate-trade-in animate-settle-loss bg-rose-950/25 border-rose-500/70 shadow-lg shadow-rose-950/50 ring-1 ring-rose-500/40'
-                      : 'bg-slate-950/80 border-slate-800/80 hover:border-slate-700'
-                  }`}
+              <select
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value as HistoryDateFilter)}
+                aria-label="Filter history by date range"
+                className="min-h-[36px] px-2.5 py-1.5 rounded-lg surface-card border border-theme text-xs font-mono text-theme-primary outline-none"
+              >
+                <option value="ALL">All Time</option>
+                <option value="TODAY">Today</option>
+                <option value="7D">Last 7 Days</option>
+              </select>
+
+              <select
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as HistorySortMode)}
+                aria-label="Sort contract history"
+                className="min-h-[36px] px-2.5 py-1.5 rounded-lg surface-card border border-theme text-xs font-mono text-theme-primary outline-none"
+              >
+                <option value="NEWEST">Newest First</option>
+                <option value="BEST_PNL">Highest P&L</option>
+                <option value="WORST_PNL">Lowest P&L</option>
+              </select>
+
+              {filteredHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportCSV}
+                  className="min-h-[36px] px-2.5 py-1.5 rounded-lg surface-card border border-theme hover:border-cyan-500/50 text-xs font-mono font-semibold text-theme-primary flex items-center gap-1.5"
+                  title="Export filtered contract history to CSV"
                 >
-                  <div
-                    onClick={() => toggleExpand(tradeId)}
-                    className="p-3 flex items-center justify-between gap-2.5 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        className={`p-1.5 rounded-lg transition-transform duration-300 ${
-                          isJustSettled ? 'scale-110 shadow-sm' : ''
-                        } ${
-                          isWin ? 'bg-emerald-500/10 text-emerald-400' : 'bg-rose-500/10 text-rose-400'
-                        }`}
-                      >
-                        {isWin ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-slate-200">{trade.symbol}</span>
-                          <span
-                            className={`text-[9px] px-1.5 py-0.2 rounded border ${
-                              isCall
-                                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                                : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
-                            }`}
-                          >
-                            {isCall ? '↑ RISE' : '↓ FALL'}
-                          </span>
-                          {/* Real-time exit feedback badge on trade settlement */}
-                          {isJustSettled && (
-                            <span
-                              className={`text-[9px] font-mono font-black px-2 py-0.5 rounded border flex items-center gap-1 animate-pulse ${
-                                isWin
-                                  ? 'bg-emerald-500/25 text-emerald-300 border-emerald-500/60 shadow-sm shadow-emerald-500/30'
-                                  : 'bg-rose-500/25 text-rose-300 border-rose-500/60 shadow-sm shadow-rose-500/30'
-                              }`}
-                            >
-                              {isWin ? <Sparkles className="w-2.5 h-2.5 text-emerald-300" /> : <XCircle className="w-2.5 h-2.5 text-rose-300" />}
-                              <span>
-                                {isWin
-                                  ? `+$${(trade.profit || 0).toFixed(2)} WIN`
-                                  : `-$${Math.abs(trade.profit || 0).toFixed(2)} LOSS`}
-                              </span>
-                            </span>
-                          )}
-                          {trade.earlyExited && (
-                            <span className="text-[9px] px-1.5 py-0.2 rounded border bg-cyan-500/15 text-cyan-300 border-cyan-500/30">
-                              EARLY EXIT
-                            </span>
-                          )}
-                          {trade.trailingStopEnabled && (
-                            <span className="text-[9px] px-1.5 py-0.2 rounded border bg-amber-500/10 text-amber-300 border-amber-500/30 flex items-center gap-1">
-                              <ShieldCheck className="w-2.5 h-2.5 text-amber-400" />
-                              <span>TSL Exit</span>
-                            </span>
-                          )}
-                          <span className="text-[10px] text-slate-500">
-                            {new Date(trade.timestamp).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">
-                          Entry: {trade.entryPrice?.toFixed(decimals)} → Exit: {trade.exitPrice?.toFixed(decimals) || '--'}
-                          {trade.exitReason && (
-                            <span className="text-slate-500 ml-1.5 italic">({trade.exitReason})</span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
+                  <Download className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>CSV</span>
+                </button>
+              )}
+            </div>
 
-                    <div className="flex items-center gap-3">
-                      <div className="text-right">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                {([
+                  { id: 'ALL', label: 'All' },
+                  { id: 'WIN', label: 'Wins' },
+                  { id: 'LOSS', label: 'Losses' },
+                  { id: 'EARLY_SOLD', label: 'Early Sold' },
+                ] as const).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setOutcomeFilter(chip.id)}
+                    className={`min-h-[30px] px-2.5 py-1 rounded-lg border font-semibold transition-all ${
+                      outcomeFilter === chip.id
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
+                        : 'surface-card text-theme-secondary border-theme hover:text-theme-primary'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] font-mono text-theme-muted tabular-nums">
+                Showing {visibleHistory.length} of {filteredHistory.length}
+              </span>
+            </div>
+          </div>
+
+          {filteredHistory.length === 0 ? (
+            <EmptyState
+              icon={History}
+              title={closedTrades.length === 0 ? 'No settled trades yet' : 'No matching contracts'}
+              description={
+                closedTrades.length === 0
+                  ? 'Settled Rise/Fall contracts and early-sold positions will appear here.'
+                  : 'Try clearing your search query or adjusting the outcome and date filters.'
+              }
+              actionLabel={closedTrades.length > 0 ? 'Reset Filters' : undefined}
+              onAction={
+                closedTrades.length > 0
+                  ? () => {
+                      setHistoryQuery('');
+                      setOutcomeFilter('ALL');
+                      setDateFilter('ALL');
+                    }
+                  : undefined
+              }
+            />
+          ) : (
+            <div className="flex flex-col gap-2">
+              {visibleHistory.map((trade, i) => {
+                const tradeId = getCanonicalTradeKey(trade) || `closed_${i}`;
+                const isWin = isWinningTrade(trade);
+                const isSold = isEarlySoldTrade(trade);
+                const isCall = trade.decision.includes('BUY') || trade.decision.includes('CALL');
+                const isExpanded = expandedTradeId === tradeId;
+                const isJustSettled = justSettledIds.has(tradeId) || justSettledIds.has(trade.id);
+
+                return (
+                  <div
+                    key={tradeId}
+                    className={`border rounded-xl overflow-hidden transition-all duration-200 text-xs font-mono ${
+                      isJustSettled
+                        ? isWin
+                          ? 'animate-trade-in animate-settle-win bg-emerald-500/10 border-emerald-500/60'
+                          : 'animate-trade-in animate-settle-loss bg-rose-500/10 border-rose-500/60'
+                        : 'surface-muted border-theme hover:border-cyan-500/40'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand(tradeId)}
+                      aria-expanded={isExpanded}
+                      className="w-full text-left p-3 flex items-center justify-between gap-2.5 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <div
-                          className={`font-black transition-colors ${
-                            isJustSettled
-                              ? isWin
-                                ? 'text-emerald-300 text-sm'
-                                : 'text-rose-300 text-sm'
-                              : trade.profit > 0
-                              ? 'text-emerald-400'
-                              : trade.profit < 0
-                              ? 'text-rose-400'
-                              : 'text-slate-300'
+                          className={`p-1.5 rounded-lg shrink-0 ${
+                            isWin ? 'bg-emerald-500/10 text-emerald-400' : 'bg-rose-500/10 text-rose-400'
                           }`}
                         >
-                          {trade.profit >= 0
-                            ? `+$${trade.profit.toFixed(2)}`
-                            : `-$${Math.abs(trade.profit).toFixed(2)}`}
+                          {isWin ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
                         </div>
-                        <div className="text-[9px] text-slate-500 font-bold">{trade.result}</div>
+
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-theme-primary">{trade.symbol}</span>
+                            {trade.contract_id && (
+                              <span className="text-[10px] text-theme-muted tabular-nums">#{trade.contract_id}</span>
+                            )}
+                            <span
+                              className={`text-[10px] px-1.5 py-0.2 rounded border font-semibold ${
+                                isCall
+                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                                  : 'bg-rose-500/10 text-rose-400 border-rose-500/25'
+                              }`}
+                            >
+                              {isCall ? 'RISE' : 'FALL'}
+                            </span>
+                            {isSold && (
+                              <span className="text-[10px] text-cyan-400 font-semibold">· Early Exit</span>
+                            )}
+                            {trade.trailingStopEnabled && (
+                              <span className="text-[10px] text-amber-300 font-semibold flex items-center gap-1">
+                                · <ShieldCheck className="w-3 h-3 text-amber-400" /> TSL
+                              </span>
+                            )}
+                            <span className="text-[10px] text-theme-muted tabular-nums">
+                              ·{' '}
+                              {new Date(trade.timestamp).toLocaleString([], {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-theme-secondary mt-0.5 tabular-nums truncate">
+                            Entry {trade.entryPrice?.toFixed(decimals)} → Exit {trade.exitPrice?.toFixed(decimals) || '--'}
+                            {trade.exitReason && (
+                              <span className="text-theme-muted ml-1.5">· {trade.exitReason}</span>
+                            )}
+                          </div>
+                        </div>
                       </div>
 
-                      {isExpanded ? (
-                        <ChevronUp className="w-4 h-4 text-slate-500" />
-                      ) : (
-                        <ChevronDown className="w-4 h-4 text-slate-500" />
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Expanded Details & AI Post-Mortem Critique Trigger */}
-                  {isExpanded && (
-                    <div className="px-3.5 py-2.5 bg-slate-900/90 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5">
-                      <div className="text-[11px] text-slate-400 space-y-0.5">
-                        <div>
-                          Stake: ${trade.amount} | Requested:{' '}
-                          <strong className="text-slate-200">
-                            {formatDurationLabel(
-                              trade.requestedDuration ?? trade.duration,
-                              trade.requestedDurationUnit ?? trade.durationUnit ?? 'minutes'
-                            )}
-                          </strong>
-                          {typeof trade.actualHoldingMs === 'number' && (
-                            <span>
-                              {' '}
-                              | Held:{' '}
-                              <strong className="text-cyan-300">
-                                {(trade.actualHoldingMs / 1000).toFixed(1)}s
-                              </strong>
-                            </span>
-                          )}
-                          {trade.chartTimeframeSeconds && (
-                            <span> | Chart: {trade.chartTimeframeSeconds}s</span>
-                          )}
-                        </div>
-                        <div>
-                          Contract Mode: {trade.mode}
-                          {trade.brokerConfirmedExpiryMs && (
-                            <span>
-                              {' '}
-                              | Broker Expiry: {new Date(trade.brokerConfirmedExpiryMs).toLocaleTimeString()}
-                            </span>
-                          )}
-                        </div>
-                        {trade.durationAdjustmentReason && (
-                          <div className="text-[10px] text-amber-300">
-                            Adjusted from{' '}
-                            {formatDurationLabel(
-                              trade.originalRequestedDuration ?? trade.duration,
-                              trade.originalRequestedDurationUnit ?? trade.durationUnit ?? 'minutes'
-                            )}
-                            : {trade.durationAdjustmentReason}
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <div className="text-right tabular-nums">
+                          <div
+                            className={`font-black ${
+                              trade.profit > 0
+                                ? 'text-emerald-400'
+                                : trade.profit < 0
+                                ? 'text-rose-400'
+                                : 'text-theme-primary'
+                            }`}
+                          >
+                            {formatSignedMoney(trade.profit, currency)}
                           </div>
+                          <div className="text-[10px] text-theme-muted font-bold">{trade.result}</div>
+                        </div>
+
+                        {isExpanded ? (
+                          <ChevronUp className="w-4 h-4 text-theme-muted" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 text-theme-muted" />
                         )}
                       </div>
+                    </button>
 
-                      <button
-                        onClick={() => onOpenCritiqueModal(trade)}
-                        className="flex items-center gap-1 px-3 py-1.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 rounded-lg text-xs font-mono font-semibold transition-colors"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>AI Critique</span>
-                      </button>
-                    </div>
-                  )}
+                    {isExpanded && (
+                      <div className="px-3.5 py-3 surface-card border-t border-theme flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="text-[11px] text-theme-secondary space-y-1 tabular-nums">
+                          <div>
+                            Stake: <strong className="text-theme-primary">{formatMoney(trade.amount, currency)}</strong> · Requested:{' '}
+                            <strong className="text-theme-primary">
+                              {formatDurationLabel(
+                                trade.requestedDuration ?? trade.duration,
+                                trade.requestedDurationUnit ?? trade.durationUnit ?? 'minutes'
+                              )}
+                            </strong>
+                            {typeof trade.actualHoldingMs === 'number' && (
+                              <span>
+                                {' '}
+                                · Held:{' '}
+                                <strong className="text-cyan-400">{(trade.actualHoldingMs / 1000).toFixed(1)}s</strong>
+                              </span>
+                            )}
+                            {trade.chartTimeframeSeconds && (
+                              <span> · Chart: {trade.chartTimeframeSeconds}s</span>
+                            )}
+                          </div>
+                          <div>
+                            Mode: <strong className="text-theme-primary">{trade.mode}</strong>
+                            {trade.brokerConfirmedExpiryMs && (
+                              <span>
+                                {' '}
+                                · Broker Expiry: {new Date(trade.brokerConfirmedExpiryMs).toLocaleTimeString()}
+                              </span>
+                            )}
+                          </div>
+                          {trade.durationAdjustmentReason && (
+                            <div className="text-[10px] text-amber-300">
+                              Adjusted from{' '}
+                              {formatDurationLabel(
+                                trade.originalRequestedDuration ?? trade.duration,
+                                trade.originalRequestedDurationUnit ?? trade.durationUnit ?? 'minutes'
+                              )}
+                              : {trade.durationAdjustmentReason}
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onOpenCritiqueModal(trade)}
+                          className="min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/35 rounded-lg text-xs font-mono font-semibold transition-colors"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                          <span>AI Critique</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {visibleHistoryCount < filteredHistory.length && (
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleHistoryCount((c) => c + HISTORY_PAGE_SIZE)}
+                    className="min-h-[38px] px-4 py-1.5 rounded-xl surface-muted hover:surface-elevated border border-theme text-xs font-mono font-bold text-theme-primary"
+                  >
+                    Load {Math.min(HISTORY_PAGE_SIZE, filteredHistory.length - visibleHistoryCount)} More
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleHistoryCount(filteredHistory.length)}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl surface-card border border-theme text-xs font-mono text-theme-secondary hover:text-theme-primary"
+                  >
+                    Show All ({filteredHistory.length})
+                  </button>
                 </div>
-              );
-            })
+              )}
+            </div>
           )}
         </div>
       )}
     </div>
   );
 };
+

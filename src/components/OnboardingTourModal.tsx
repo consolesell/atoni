@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Sparkles,
   TrendingUp,
-  Brain,
   ShieldCheck,
   Mic,
   ChevronRight,
@@ -14,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
 
 interface OnboardingTourModalProps {
   isOpen: boolean;
@@ -31,74 +31,86 @@ interface TourStep {
 
 const TOUR_STEPS: TourStep[] = [
   {
-    title: 'High-Speed Live Terminal & Deriv Data Streams',
-    badge: 'Step 1 of 5 • Terminal Ingestion',
+    title: 'Real-Time Terminal & Deriv Data Streams',
+    badge: 'Step 1 of 5 · Terminal Ingestion',
     icon: <TrendingUp className="w-8 h-8 text-cyan-400" />,
     description:
-      'sbatomic4.1 connects directly to Deriv WebSockets for millisecond-level tick ingestion across Volatility 10 to 100 indices, with automatic exponential backoff resilience and tick buffering.',
+      'SBAtomic 4.1 connects directly to Deriv WebSockets for live tick ingestion across synthetic and forex instruments with reconnect resilience and heartbeat telemetry.',
     keyFeatures: [
-      'Zero-latency spot ticks and live candle generation',
-      'Dual Deriv Demo (VRTC) and Real (CR) live account switching',
-      'Continuous ping/pong heartbeat watchdog monitoring',
+      'Live spot ticks and candlestick aggregation',
+      'Dual Deriv Demo (VRTC) and Real (CR) account switching',
+      'Continuous connection freshness and latency visibility',
     ],
-    actionHint: 'Look at the top navbar to switch markets or inspect latency in real time.',
+    actionHint: 'Use the top header or Cmd/Ctrl+K command palette to switch symbols or inspect connection status.',
   },
   {
-    title: 'Interactive Chart, HTF Overlays & Agent-Vote Badges',
-    badge: 'Step 2 of 5 • Visualization Suite',
+    title: 'Interactive Chart, HTF Overlays & Agent Votes',
+    badge: 'Step 2 of 5 · Charting Suite',
     icon: <Layers className="w-8 h-8 text-purple-400" />,
     description:
-      'Experience zero-blanking canvas charting with Multi-Timeframe EMA200 corridors, Side Volume Profile (POC), and individual agent BUY/SELL/HOLD decision badges overlaid directly on candles.',
+      'High-responsiveness canvas charting with Multi-Timeframe EMA200 corridors, Side Volume Profile (POC), and agent decision overlays.',
     keyFeatures: [
-      'Interactive Agent-Vote annotations with hover details',
-      'Persistent drawings synced to localStorage & Firebase Firestore',
-      'Decoupled ResizeObserver engine to eliminate canvas tearing or loop errors',
+      'Interactive Agent-Vote annotations on live candles',
+      'Persistent chart drawings synced across sessions',
+      'Clean responsive layout tuned for mobile and desktop',
     ],
-    actionHint: 'Use the drawing pencil and indicator menu on the chart toolbar to customize your layout.',
+    actionHint: 'Use the chart toolbar to toggle indicators, drawing tools, or expand to fullscreen workspace.',
   },
   {
-    title: 'Autonomous Blackbox Hub & 3D Holographic Spatial Core',
-    badge: 'Step 3 of 5 • Spatial Intelligence',
+    title: 'Autonomous Blackbox Hub & 3D Spatial Core',
+    badge: 'Step 3 of 5 · Spatial Intelligence',
     icon: <Cpu className="w-8 h-8 text-blue-400" />,
     description:
-      'The Blackbox Intelligence Hub encapsulates 4 autonomous subagents (Executive, Sniper, Quant, Neural Co-Pilot) rendered inside a futuristic 3D Holographic engine powered by Three.js.',
+      'The Blackbox Intelligence Hub coordinates autonomous execution governance, ASIRE symbol rotation, and interactive 3D telemetry visualization.',
     keyFeatures: [
-      'Dynamic Phase-Space Attractor Torus reacting to live market entropy',
-      'Satellite Subagent orbital nodes with laser data stream conduits',
-      'Celestial consensus sphere showing vector alignment towards BUY or SELL poles',
+      'Phase-space visualization reacting to live market volatility',
+      'Unified ExecutionController & ACDE duration validation',
+      'Weighted multi-agent consensus scoring',
     ],
-    actionHint: 'Toggle between Spatial Metrics, Blackbox Core, and Consensus views on the 3D Hologram.',
+    actionHint: 'Open the Blackbox tab to inspect live ASIRE rankings, Martingale gates, and Early-Exit defense.',
   },
   {
-    title: 'Dynamic Half-Kelly Sizing & 5% Session Drawdown Shield',
-    badge: 'Step 4 of 5 • Quantitative Risk Defense',
+    title: 'Dynamic Kelly Sizing & Drawdown Shield',
+    badge: 'Step 4 of 5 · Risk Defense',
     icon: <ShieldCheck className="w-8 h-8 text-emerald-400" />,
     description:
-      'Capital preservation is mathematically guaranteed through dynamic Half-Kelly Criterion stake optimization and hard circuit-breaker enforcement defined in sbagent.md.',
+      'Capital defense combines Half/Quarter-Kelly stake sizing with daily loss ceilings, consecutive-loss cooldowns, and trailing profit locks.',
     keyFeatures: [
-      'Automatic Half-Kelly stake calculation based on historical session win probability',
-      'Hard 5% session drawdown ceiling that halts all autonomous firing upon breach',
-      'Portfolio exposure caps and correlation-aware rotation to prevent over-leverage',
+      'Kelly Criterion stake sizing calibrated to realized session stats',
+      'Session drawdown circuit breaker halting autonomous entries',
+      'ASIRE correlation-aware symbol rotation & quarantine rules',
     ],
-    actionHint: 'Audit your current Kelly stake and drawdown bounds on the Risk Panel.',
+    actionHint: 'Adjust stake, trailing stop, and drawdown bounds anytime in the 8-category Settings Hub.',
   },
   {
-    title: 'AI Copilot Token Streaming & Studio Neural Voice',
-    badge: 'Step 5 of 5 • Hands-Free Co-Pilot',
+    title: 'AI Copilot Streaming & Hands-Free Voice Control',
+    badge: 'Step 5 of 5 · Copilot & Voice',
     icon: <Mic className="w-8 h-8 text-amber-400" />,
     description:
-      'Interact with SBAgent using real-time Gemini token streaming, conversational progressive rendering, and studio-quality Kokoro-82M neural voice synthesis with rich spoken trade commands.',
+      'Collaborate with SBAgent via streaming quant audits and optional voice-command triggers from the floating HUD.',
     keyFeatures: [
-      'Real-time token streaming with live tool dispatch and abort support',
-      'Rich voice commands: "Rotate to Volatility 75", "Tighten stop", "Show agent votes"',
-      'Fine-grained synthesizer sliders for pitch, rate, stability, clarity, and emotion',
+      'Streaming Copilot explanations & structured risk audits',
+      'Spoken or typed commands: "Open Rise", "Target 10 mins", "Start Bot"',
+      'Customizable voice persona, speech cadence, and haptic feedback',
     ],
-    actionHint: 'Tap the mic icon in the AI Copilot to issue your first voice command hands-free.',
+    actionHint: 'Tap SBAgent AI in the bottom corner or press Cmd/Ctrl+K to navigate rapidly.',
   },
 ];
 
 export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({ isOpen, onClose }) => {
   const [currentStep, setCurrentStep] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -107,6 +119,7 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({ isOpen
   const isLast = currentStep === TOUR_STEPS.length - 1;
 
   const handleNext = () => {
+    triggerHaptic('selection');
     sound.play('click');
     if (isLast) {
       onClose();
@@ -116,6 +129,7 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({ isOpen
   };
 
   const handlePrev = () => {
+    triggerHaptic('selection');
     sound.play('click');
     if (!isFirst) {
       setCurrentStep((prev) => prev - 1);
@@ -123,51 +137,66 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({ isOpen
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl bg-slate-900 border border-slate-800 shadow-2xl rounded-2xl flex flex-col text-slate-100 overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fadeIn"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="SBAtomic 4.1 Interactive Tour"
+    >
+      <div
+        className="relative w-full max-w-2xl surface-card border border-theme shadow-2xl rounded-2xl flex flex-col text-theme-primary overflow-hidden max-h-[90vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Top Header */}
-        <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-slate-950 shadow-md">
+        <div className="p-4 border-b border-theme flex items-center justify-between surface-elevated gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-slate-950 shrink-0">
               <Sparkles className="w-4 h-4 fill-current" />
             </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-100 font-sans">sbatomic4.1 Interactive Tour</h2>
-              <span className="text-[10px] font-mono text-cyan-400">{step.badge}</span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-theme-primary font-sans truncate">
+                SBAtomic 4.1 Interactive Tour
+              </h2>
+              <span className="text-[10px] font-mono text-cyan-400 block truncate">{step.badge}</span>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={() => {
+              triggerHaptic('light');
               sound.play('click');
               onClose();
             }}
-            className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition-colors"
+            aria-label="Close Tour"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-theme-secondary hover:text-theme-primary surface-muted border border-theme rounded-xl transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Step Body */}
-        <div className="p-6 space-y-5">
+        <div className="p-4 sm:p-6 space-y-5 overflow-y-auto">
           <div className="flex items-start gap-4">
-            <div className="p-3 bg-slate-950 border border-slate-800 rounded-2xl shrink-0 shadow-lg">
+            <div className="p-3 surface-muted border border-theme rounded-2xl shrink-0">
               {step.icon}
             </div>
-            <div className="space-y-1.5">
-              <h3 className="text-base font-bold text-white font-sans">{step.title}</h3>
-              <p className="text-xs text-slate-400 font-sans leading-relaxed">{step.description}</p>
+            <div className="space-y-1.5 min-w-0">
+              <h3 className="text-base font-bold text-theme-primary font-sans">{step.title}</h3>
+              <p className="text-xs text-theme-secondary font-sans leading-relaxed">
+                {step.description}
+              </p>
             </div>
           </div>
 
-          {/* Key Bullet Features */}
-          <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800/80 space-y-2">
-            <div className="text-[11px] font-mono font-bold text-slate-300 uppercase tracking-wider">
-              Core Architectural Highlights:
+          <div className="surface-muted p-4 rounded-xl border border-theme space-y-2">
+            <div className="text-[11px] font-mono font-bold text-theme-secondary uppercase tracking-wider">
+              Key Capabilities
             </div>
             <ul className="space-y-1.5">
               {step.keyFeatures.map((feat, idx) => (
-                <li key={idx} className="flex items-start gap-2 text-xs text-slate-300 font-sans">
+                <li key={idx} className="flex items-start gap-2 text-xs text-theme-secondary font-sans">
                   <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
                   <span>{feat}</span>
                 </li>
@@ -175,20 +204,20 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({ isOpen
             </ul>
           </div>
 
-          {/* Tactical Hint */}
-          <div className="p-3 bg-cyan-950/30 border border-cyan-500/30 rounded-xl text-xs text-cyan-300 font-mono flex items-center gap-2">
+          <div className="p-3 bg-cyan-500/10 border border-cyan-500/30 rounded-xl text-xs text-cyan-300 font-mono flex items-center gap-2">
             <Zap className="w-4 h-4 shrink-0 text-cyan-400" />
             <span>{step.actionHint}</span>
           </div>
 
-          {/* Step Progress Indicators */}
+          {/* Step Indicators */}
           <div className="flex items-center justify-center gap-1.5 pt-1">
             {TOUR_STEPS.map((_, i) => (
               <button
                 key={i}
+                type="button"
                 onClick={() => setCurrentStep(i)}
-                className={`h-1.5 rounded-full transition-all ${
-                  currentStep === i ? 'w-8 bg-cyan-400' : 'w-2 bg-slate-700 hover:bg-slate-600'
+                className={`h-2 rounded-full transition-all cursor-pointer ${
+                  currentStep === i ? 'w-8 bg-cyan-400' : 'w-2.5 bg-slate-600 hover:bg-slate-500'
                 }`}
                 aria-label={`Go to step ${i + 1}`}
               />
@@ -197,21 +226,23 @@ export const OnboardingTourModal: React.FC<OnboardingTourModalProps> = ({ isOpen
         </div>
 
         {/* Footer Navigation */}
-        <div className="p-4 bg-slate-950/80 border-t border-slate-800 flex items-center justify-between">
+        <div className="p-4 surface-elevated border-t border-theme flex items-center justify-between gap-3 pb-safe">
           <button
+            type="button"
             onClick={handlePrev}
             disabled={isFirst}
-            className="px-3.5 py-1.5 rounded-xl border border-slate-800 bg-slate-900 text-slate-300 text-xs font-mono font-semibold flex items-center gap-1.5 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-all"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl border border-theme surface-muted text-theme-secondary text-xs font-mono font-semibold flex items-center gap-1.5 hover:text-theme-primary disabled:opacity-30 disabled:pointer-events-none transition-all cursor-pointer"
           >
             <ChevronLeft className="w-4 h-4" />
             <span>Previous</span>
           </button>
 
           <button
+            type="button"
             onClick={handleNext}
-            className="px-5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 text-xs font-bold font-mono flex items-center gap-2 shadow-lg shadow-cyan-500/25 transition-all"
+            className="min-h-[44px] px-5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 text-xs font-bold font-mono flex items-center gap-2 shadow-lg shadow-cyan-500/20 transition-all cursor-pointer"
           >
-            <span>{isLast ? 'Complete Onboarding' : 'Next Step'}</span>
+            <span>{isLast ? 'Finish Tour' : 'Next Step'}</span>
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>

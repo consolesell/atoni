@@ -8,6 +8,7 @@ export function exportTradesToCSV(trades: TradeRecord[]): string {
 
   const headers = [
     'ID',
+    'Contract ID',
     'Timestamp',
     'Symbol',
     'Mode',
@@ -27,6 +28,7 @@ export function exportTradesToCSV(trades: TradeRecord[]): string {
 
   const rows = trades.map((t) => [
     `"${t.id}"`,
+    `"${t.contract_id ?? t.id}"`,
     `"${t.timestamp}"`,
     `"${t.symbol}"`,
     `"${t.mode}"`,

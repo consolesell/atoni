@@ -1,33 +1,38 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
-  Zap,
-  Gauge,
-  Cpu,
   Compass,
   Shuffle,
   RefreshCw,
-  CheckCircle2,
-  AlertTriangle,
   ArrowRight,
-  Sliders,
   Layers,
 } from 'lucide-react';
-import { TechnicalIndicators, MarketRegime, CoreRiskMetrics } from '../types/trading';
+import { TechnicalIndicators, MarketRegime, CoreRiskMetrics, ASIRESnapshot } from '../types/trading';
 import { IndicatorWorkerStats } from '../types/worker';
 import { sound } from '../lib/soundEngine';
 import { Holographic3DVisualizer } from './Holographic3DVisualizer';
+import { EmptyState } from './ui/EmptyState';
+import { triggerHaptic } from '../lib/haptics';
 
 interface SpatialProcessingMetricsProps {
   symbol: string;
   currentPrice: number;
+  decimals?: number;
   indicators: TechnicalIndicators | null;
   regime?: MarketRegime;
   riskMetrics?: CoreRiskMetrics;
   workerStats?: IndicatorWorkerStats;
+  asireSnapshot?: ASIRESnapshot | null;
+  latencyMs?: number | null;
   onSelectSymbol?: (symbol: string) => void;
   autonomousSymbolChange?: boolean;
   onToggleAutonomousChange?: (enabled: boolean) => void;
+}
+
+interface CandidateRow {
+  symbol: string;
+  score: number;
+  isCurrent: boolean;
+  recommendation: string;
 }
 
 export const SpatialProcessingMetricsView: React.FC<SpatialProcessingMetricsProps> = ({
@@ -35,40 +40,70 @@ export const SpatialProcessingMetricsView: React.FC<SpatialProcessingMetricsProp
   currentPrice,
   indicators,
   regime,
-  riskMetrics,
   workerStats,
+  asireSnapshot,
+  latencyMs = null,
   onSelectSymbol,
   autonomousSymbolChange = true,
   onToggleAutonomousChange,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [spatialEntropy, setSpatialEntropy] = useState<number>(0.28);
-  const [phaseState, setPhaseState] = useState<string>('DIRECTIONAL_ATTRACTOR');
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
-  const [tickRate, setTickRate] = useState<number>(142);
   const [scanning, setScanning] = useState<boolean>(false);
-  const [candidateScores, setCandidateScores] = useState<
-    { symbol: string; score: number; isCurrent: boolean; recommendation: string }[]
-  >([
-    { symbol: '1HZ100V', score: 91, isCurrent: symbol === '1HZ100V', recommendation: 'HIGH_CONVICTION_BREAKOUT' },
-    { symbol: '1HZ75V', score: 84, isCurrent: symbol === '1HZ75V', recommendation: 'ACTIVE_MOMENTUM' },
-    { symbol: '1HZ50V', score: 79, isCurrent: symbol === '1HZ50V', recommendation: 'BALANCED_EXPANSION' },
-    { symbol: '1HZ25V', score: 72, isCurrent: symbol === '1HZ25V', recommendation: 'EQUILIBRIUM_ORBIT' },
-    { symbol: '1HZ10V', score: 66, isCurrent: symbol === '1HZ10V', recommendation: 'TIGHT_CONSOLIDATION' },
-  ]);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [scannedCandidates, setScannedCandidates] = useState<CandidateRow[] | null>(null);
+  const [scanPhaseState, setScanPhaseState] = useState<string | null>(null);
 
-  // Handle phase space animation
+  // Derive real entropy from indicator volatility/consistency when available
+  const spatialEntropy = useMemo<number | null>(() => {
+    if (!indicators) return null;
+    const consistency = indicators.mtfAnalysis?.consistency ?? 0.5;
+    const vol = Math.min(1, (indicators.volatility ?? 0.002) * 120);
+    return Number(Math.min(1, Math.max(0.05, (1 - consistency) * 0.65 + vol * 0.35)).toFixed(3));
+  }, [indicators]);
+
+  const phaseState =
+    scanPhaseState ||
+    (regime?.type === 'STRONG_UPTREND' ||
+    regime?.type === 'UPTREND' ||
+    regime?.type === 'STRONG_DOWNTREND' ||
+    regime?.type === 'DOWNTREND'
+      ? 'DIRECTIONAL_ATTRACTOR'
+      : regime?.type === 'HIGH_VOLATILITY'
+      ? 'EXPANSION_TURBULENCE'
+      : indicators
+      ? 'EQUILIBRIUM_ATTRACTOR'
+      : 'AWAITING_DATA');
+
+  const candidateRows: CandidateRow[] = useMemo(() => {
+    if (asireSnapshot?.candidates && asireSnapshot.candidates.length > 0) {
+      return asireSnapshot.candidates.slice(0, 6).map((c) => ({
+        symbol: c.symbol,
+        score: Math.round(c.overallScore),
+        isCurrent: c.symbol === symbol,
+        recommendation: c.eligibilityStatus,
+      }));
+    }
+    return scannedCandidates ?? [];
+  }, [asireSnapshot, scannedCandidates, symbol]);
+
+  // 2D phase-space canvas (respects reduced motion)
   useEffect(() => {
+    if (viewMode !== '2d') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animId: number;
-    let t = 0;
-    const points: { x: number; y: number; alpha: number }[] = [];
+    const prefersReduced =
+      document.documentElement.classList.contains('reduced-motion') ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-    const render = () => {
+    let animId = 0;
+    let t = 0;
+    const points: { x: number; y: number }[] = [];
+
+    const drawFrame = () => {
       t += 0.04;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -77,8 +112,7 @@ export const SpatialProcessingMetricsView: React.FC<SpatialProcessingMetricsProp
       const cx = w / 2;
       const cy = h / 2;
 
-      // Draw subtle grid & axes
-      ctx.strokeStyle = 'rgba(51, 65, 85, 0.4)';
+      ctx.strokeStyle = 'rgba(100, 116, 139, 0.25)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, cy);
@@ -87,26 +121,26 @@ export const SpatialProcessingMetricsView: React.FC<SpatialProcessingMetricsProp
       ctx.lineTo(cx, h);
       ctx.stroke();
 
-      // Concentric phase-space boundary rings
       [0.25, 0.5, 0.75, 0.95].forEach((r) => {
-        ctx.strokeStyle = 'rgba(6, 182, 212, 0.08)';
+        ctx.strokeStyle = 'rgba(6, 182, 212, 0.12)';
         ctx.beginPath();
         ctx.arc(cx, cy, (w / 2) * r, 0, Math.PI * 2);
         ctx.stroke();
       });
 
-      // Compute dynamic phase point based on real indicators if available
       const rsi = indicators?.rsiNow ?? 50;
-      const rsiDev = (rsi - 50) / 50; // -1 to 1
-      const pDev = indicators?.ma14Now && currentPrice ? (currentPrice - indicators.ma14Now) / indicators.ma14Now : 0;
-      
-      const px = cx + Math.sin(t * 1.5) * (w * 0.35 * (0.4 + Math.abs(rsiDev) * 0.6)) + rsiDev * (w * 0.15);
-      const py = cy + Math.cos(t * 1.8 + Math.PI / 4) * (h * 0.35 * (0.5 + Math.abs(pDev) * 100)) - pDev * 200;
+      const rsiDev = (rsi - 50) / 50;
+      const pDev =
+        indicators?.ma14Now && currentPrice
+          ? (currentPrice - indicators.ma14Now) / indicators.ma14Now
+          : 0;
 
-      points.push({ x: px, y: py, alpha: 1.0 });
-      if (points.length > 45) points.shift();
+      const px = cx + Math.sin(t * 1.5) * (w * 0.32 * (0.4 + Math.abs(rsiDev) * 0.6)) + rsiDev * (w * 0.15);
+      const py = cy + Math.cos(t * 1.8 + Math.PI / 4) * (h * 0.32 * (0.5 + Math.abs(pDev) * 80)) - pDev * 160;
 
-      // Render trajectory trail
+      points.push({ x: px, y: py });
+      if (points.length > 40) points.shift();
+
       if (points.length > 2) {
         for (let i = 1; i < points.length; i++) {
           const prev = points[i - 1];
@@ -125,35 +159,33 @@ export const SpatialProcessingMetricsView: React.FC<SpatialProcessingMetricsProp
         }
       }
 
-      // Current head point with halo
       const head = points[points.length - 1];
       if (head) {
-        const glow = ctx.createRadialGradient(head.x, head.y, 1, head.x, head.y, 14);
-        glow.addColorStop(0, 'rgba(6, 182, 212, 1)');
-        glow.addColorStop(0.5, 'rgba(56, 189, 248, 0.4)');
-        glow.addColorStop(1, 'rgba(6, 182, 212, 0)');
-
-        ctx.fillStyle = glow;
+        ctx.fillStyle = '#06b6d4';
         ctx.beginPath();
-        ctx.arc(head.x, head.y, 14, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(head.x, head.y, 3, 0, Math.PI * 2);
+        ctx.arc(head.x, head.y, 4, 0, Math.PI * 2);
         ctx.fill();
       }
+    };
 
+    if (prefersReduced) {
+      for (let i = 0; i < 18; i++) drawFrame();
+      return;
+    }
+
+    const render = () => {
+      drawFrame();
       animId = requestAnimationFrame(render);
     };
 
     render();
     return () => cancelAnimationFrame(animId);
-  }, [indicators, currentPrice]);
+  }, [indicators, currentPrice, viewMode]);
 
-  // Scan symbols handler
   const handleScanSymbols = async () => {
     setScanning(true);
+    setScanError(null);
+    triggerHaptic('light');
     sound.play('click');
     try {
       const res = await fetch('/api/subagent/scan-symbols', {
@@ -166,12 +198,14 @@ export const SpatialProcessingMetricsView: React.FC<SpatialProcessingMetricsProp
       });
       const data = await res.json();
       if (data.success && Array.isArray(data.candidates)) {
-        setCandidateScores(data.candidates.slice(0, 5));
-        setSpatialEntropy(data.shouldRotate ? 0.68 : 0.24);
-        setPhaseState(data.shouldRotate ? 'OPPORTUNITY_DIVERGENCE' : 'EQUILIBRIUM_ATTRACTOR');
+        setScannedCandidates(data.candidates.slice(0, 6));
+        setScanPhaseState(data.shouldRotate ? 'OPPORTUNITY_DIVERGENCE' : 'EQUILIBRIUM_ATTRACTOR');
+        triggerHaptic('success');
+      } else {
+        setScanError(data.error || 'No candidates returned.');
       }
-    } catch (e) {
-      console.warn('Symbol scan error:', e);
+    } catch (e: any) {
+      setScanError(e?.message || 'Market scan failed.');
     } finally {
       setScanning(false);
     }
@@ -180,67 +214,74 @@ export const SpatialProcessingMetricsView: React.FC<SpatialProcessingMetricsProp
   return (
     <div className="space-y-4 font-sans text-xs">
       {/* Overview Banner */}
-      <div className="bg-slate-950/70 p-3.5 rounded-xl border border-cyan-500/20 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-400">
-            <Compass className="w-4 h-4 animate-spin-slow" />
+      <div className="surface-card p-3.5 rounded-xl border border-theme flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 shrink-0">
+            <Compass className="w-4 h-4" />
           </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-bold text-sm text-white">Spatial Telemetry & Processing</span>
-              <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/30">
-                ACTIVE
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-sm text-theme-primary">Spatial Telemetry &amp; Processing</span>
+              <span className="text-[11px] font-mono text-cyan-400">
+                · {workerStats?.isWorkerActive ? 'Worker Active' : 'Main Thread'}
               </span>
             </div>
-            <p className="text-[11px] text-slate-400">
-              High-dimensional phase-space vector field, tick dispersion & cognitive latencies.
+            <p className="text-[11px] text-theme-secondary">
+              Phase-space vector manifold, indicator compute telemetry &amp; candidate scan
             </p>
           </div>
         </div>
 
         <button
+          type="button"
           onClick={handleScanSymbols}
           disabled={scanning}
-          className="px-2.5 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 flex items-center gap-1 font-mono font-bold text-[11px] transition-all disabled:opacity-50"
+          className="min-h-[38px] px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/35 flex items-center gap-1.5 font-mono font-bold text-[11px] transition-colors disabled:opacity-50"
         >
-          <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
           <span>{scanning ? 'Scanning...' : 'Scan Markets'}</span>
         </button>
       </div>
 
-      {/* Phase Space Dynamic Visualizer (3D Hologram or 2D Vector Field) */}
-      <div className="bg-slate-950/70 p-3 rounded-xl border border-slate-800 space-y-2">
-        <div className="flex items-center justify-between">
+      {/* Phase Space Dynamic Visualizer */}
+      <div className="surface-card p-3.5 rounded-xl border border-theme space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Layers className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="font-bold text-slate-200">Phase-Space Spatial Manifold</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="font-mono text-[10px] text-cyan-400 px-2 py-0.5 rounded bg-cyan-950/40 border border-cyan-800/40 hidden sm:inline">
-              {phaseState}
+            <Layers className="w-4 h-4 text-cyan-400" />
+            <span className="font-bold text-theme-primary">Phase-Space Manifold</span>
+            <span className="font-mono text-[10px] text-cyan-400 hidden sm:inline">
+              · {phaseState}
             </span>
-            <div className="flex items-center bg-slate-900 rounded-lg p-0.5 border border-slate-800 text-[10px] font-mono">
-              <button
-                onClick={() => setViewMode('3d')}
-                className={`px-2 py-0.5 rounded ${
-                  viewMode === '3d'
-                    ? 'bg-cyan-500 text-slate-950 font-bold'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                3D Hologram
-              </button>
-              <button
-                onClick={() => setViewMode('2d')}
-                className={`px-2 py-0.5 rounded ${
-                  viewMode === '2d'
-                    ? 'bg-cyan-500 text-slate-950 font-bold'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                2D Canvas
-              </button>
-            </div>
+          </div>
+          <div className="flex items-center surface-muted rounded-lg p-0.5 border border-theme text-[11px] font-mono">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setViewMode('3d');
+              }}
+              className={`px-2.5 py-1 rounded-md transition-colors ${
+                viewMode === '3d'
+                  ? 'bg-cyan-500 text-slate-950 font-bold'
+                  : 'text-theme-secondary hover:text-theme-primary'
+              }`}
+            >
+              3D Manifold
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setViewMode('2d');
+              }}
+              className={`px-2.5 py-1 rounded-md transition-colors ${
+                viewMode === '2d'
+                  ? 'bg-cyan-500 text-slate-950 font-bold'
+                  : 'text-theme-secondary hover:text-theme-primary'
+              }`}
+            >
+              2D Vector
+            </button>
           </div>
         </div>
 
@@ -254,91 +295,100 @@ export const SpatialProcessingMetricsView: React.FC<SpatialProcessingMetricsProp
             height={220}
           />
         ) : (
-          <div className="relative w-full h-36 bg-slate-950 rounded-lg overflow-hidden border border-slate-900 flex items-center justify-center">
-            <canvas ref={canvasRef} width={380} height={144} className="w-full h-full" />
-            <div className="absolute top-2 left-2 text-[10px] font-mono text-slate-500 pointer-events-none">
-              +dP/dt (Momentum Velocity)
+          <div className="relative w-full h-40 surface-muted rounded-lg overflow-hidden border border-theme flex items-center justify-center">
+            <canvas ref={canvasRef} width={380} height={160} className="w-full h-full" />
+            <div className="absolute top-2 left-2 text-[10px] font-mono text-theme-muted pointer-events-none">
+              +dP/dt (Momentum)
             </div>
-            <div className="absolute bottom-2 right-2 text-[10px] font-mono text-slate-500 pointer-events-none">
-              +ΔP (Price Deviation)
+            <div className="absolute bottom-2 right-2 text-[10px] font-mono text-theme-muted pointer-events-none">
+              +ΔP (MA Deviation)
             </div>
           </div>
         )}
       </div>
 
-      {/* Spatial Latency Breakdown Grid */}
-      <div className="grid grid-cols-2 gap-2">
-        <div className="bg-slate-950/60 p-2.5 rounded-xl border border-slate-800 space-y-1">
-          <div className="flex items-center justify-between text-slate-400 text-[11px]">
-            <span>Ingress Micro-Latency</span>
-            <span className="text-emerald-400 font-mono font-bold">1.2 ms</span>
-          </div>
-          <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
-            <div className="bg-emerald-400 h-full w-[20%]" />
-          </div>
-          <span className="text-[10px] text-slate-500 font-mono block pt-0.5">WebSocket frame zero-copy</span>
-        </div>
-
-        <div className="bg-slate-950/60 p-2.5 rounded-xl border border-slate-800 space-y-1">
-          <div className="flex items-center justify-between text-slate-400 text-[11px]">
-            <span>Spatial Entropy</span>
-            <span className={`font-mono font-bold ${spatialEntropy > 0.5 ? 'text-amber-400' : 'text-cyan-400'}`}>
-              {(spatialEntropy * 100).toFixed(1)}%
+      {/* Real Telemetry Breakdown Grid */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 tabular-nums">
+        <div className="surface-card p-3 rounded-xl border border-theme space-y-1">
+          <div className="flex items-center justify-between text-theme-secondary text-[11px]">
+            <span>WS Ping Latency</span>
+            <span className={`font-mono font-bold ${latencyMs != null ? 'text-emerald-400' : 'text-theme-muted'}`}>
+              {latencyMs != null && Number.isFinite(latencyMs) ? `${Math.round(latencyMs)} ms` : 'Unavailable'}
             </span>
           </div>
-          <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+          <span className="text-[10px] text-theme-muted font-mono block">Deriv WebSocket RTT</span>
+        </div>
+
+        <div className="surface-card p-3 rounded-xl border border-theme space-y-1">
+          <div className="flex items-center justify-between text-theme-secondary text-[11px]">
+            <span>Spatial Entropy</span>
+            <span
+              className={`font-mono font-bold ${
+                spatialEntropy == null
+                  ? 'text-theme-muted'
+                  : spatialEntropy > 0.55
+                  ? 'text-amber-400'
+                  : 'text-cyan-400'
+              }`}
+            >
+              {spatialEntropy != null ? `${(spatialEntropy * 100).toFixed(1)}%` : '--'}
+            </span>
+          </div>
+          <div className="w-full surface-muted h-1.5 rounded-full overflow-hidden">
             <div
-              className={`h-full ${spatialEntropy > 0.5 ? 'bg-amber-400' : 'bg-cyan-400'}`}
-              style={{ width: `${spatialEntropy * 100}%` }}
+              className={`h-full transition-all ${spatialEntropy != null && spatialEntropy > 0.55 ? 'bg-amber-400' : 'bg-cyan-400'}`}
+              style={{ width: `${spatialEntropy != null ? spatialEntropy * 100 : 0}%` }}
             />
           </div>
-          <span className="text-[10px] text-slate-500 font-mono block pt-0.5">4D Multi-Agent Alignment</span>
+          <span className="text-[10px] text-theme-muted font-mono block">Dispersion / Alignment</span>
         </div>
 
-        <div className="bg-slate-950/60 p-2.5 rounded-xl border border-slate-800 space-y-1">
-          <div className="flex items-center justify-between text-slate-400 text-[11px]">
-            <span>Tick Processing</span>
-            <span className="text-cyan-300 font-mono font-bold">{tickRate} ticks/s</span>
-          </div>
-          <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
-            <div className="bg-cyan-400 h-full w-[78%]" />
-          </div>
-          <span className="text-[10px] text-slate-500 font-mono block pt-0.5">Lossless Ring Buffer (256/256)</span>
-        </div>
-
-        <div className="bg-slate-950/60 p-2.5 rounded-xl border border-slate-800 space-y-1">
-          <div className="flex items-center justify-between text-slate-400 text-[11px]">
+        <div className="surface-card p-3 rounded-xl border border-theme space-y-1">
+          <div className="flex items-center justify-between text-theme-secondary text-[11px]">
             <span>Worker Compute</span>
-            <span className="text-emerald-400 font-mono font-bold">
-              {workerStats ? `${workerStats.calculationTimeMs.toFixed(1)} ms` : '1.4 ms'}
+            <span className={`font-mono font-bold ${workerStats ? 'text-emerald-400' : 'text-theme-muted'}`}>
+              {workerStats?.calculationTimeMs != null
+                ? `${workerStats.calculationTimeMs.toFixed(1)} ms`
+                : 'Unavailable'}
             </span>
           </div>
-          <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
-            <div className="bg-emerald-400 h-full w-[28%]" />
+          <span className="text-[10px] text-theme-muted font-mono block">
+            {workerStats?.isWorkerActive ? 'Offloaded Web Worker' : 'Awaiting compute cycle'}
+          </span>
+        </div>
+
+        <div className="surface-card p-3 rounded-xl border border-theme space-y-1">
+          <div className="flex items-center justify-between text-theme-secondary text-[11px]">
+            <span>Active Regime</span>
+            <span className="text-cyan-400 font-mono font-bold">
+              {regime?.type || '--'}
+            </span>
           </div>
-          <span className="text-[10px] text-slate-500 font-mono block pt-0.5">
-            {workerStats?.isWorkerActive ? 'Offloaded Web Worker (60 FPS UI)' : 'Multi-threaded background calculation'}
+          <span className="text-[10px] text-theme-muted font-mono block">
+            Evaluated on {symbol}
           </span>
         </div>
       </div>
 
-      {/* Autonomous Symbol Rotation & Opportunity Matrix */}
-      <div className="bg-slate-950/70 p-3.5 rounded-xl border border-slate-800 space-y-3">
-        <div className="flex items-center justify-between">
+      {/* Autonomous Symbol Opportunity Matrix */}
+      <div className="surface-card p-3.5 rounded-xl border border-theme space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Shuffle className="w-4 h-4 text-purple-400" />
-            <span className="font-bold text-slate-200">Autonomous Symbol Opportunity Matrix</span>
+            <span className="font-bold text-theme-primary">Symbol Opportunity Rankings</span>
           </div>
           {onToggleAutonomousChange && (
             <button
+              type="button"
               onClick={() => {
+                triggerHaptic('light');
                 onToggleAutonomousChange(!autonomousSymbolChange);
                 sound.play('toggle');
               }}
-              className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold transition-colors ${
+              className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold border transition-colors ${
                 autonomousSymbolChange
-                  ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-                  : 'bg-slate-800 text-slate-400'
+                  ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                  : 'surface-muted text-theme-secondary border-theme'
               }`}
             >
               Auto-Hunt: {autonomousSymbolChange ? 'ON' : 'OFF'}
@@ -346,56 +396,75 @@ export const SpatialProcessingMetricsView: React.FC<SpatialProcessingMetricsProp
           )}
         </div>
 
-        <p className="text-[11px] text-slate-400 leading-relaxed">
-          SBAgent calculates dynamic edge across available Deriv synthetic indices in real time. When active market enters chop, SBAgent rotates focus.
-        </p>
+        {scanError && (
+          <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px] font-mono">
+            {scanError}
+          </div>
+        )}
 
-        <div className="space-y-1.5">
-          {candidateScores.map((cand) => (
-            <div
-              key={cand.symbol}
-              className={`flex items-center justify-between p-2 rounded-lg border transition-all ${
-                cand.isCurrent
-                  ? 'bg-cyan-500/10 border-cyan-500/40 text-cyan-200'
-                  : 'bg-slate-900/60 border-slate-800 hover:border-slate-700 text-slate-300'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <span className="font-mono font-bold text-xs">{cand.symbol}</span>
-                {cand.isCurrent ? (
-                  <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-cyan-500 text-slate-950">
-                    CURRENT
-                  </span>
-                ) : (
-                  <span className="text-[10px] text-slate-500 font-mono">{cand.recommendation}</span>
-                )}
-              </div>
+        {candidateRows.length === 0 ? (
+          <EmptyState
+            compact
+            icon={Compass}
+            title="No multi-symbol scan results yet"
+            description="Click Scan Markets above or wait for the ASIRE universe scanner to score eligible symbols."
+            actionLabel={scanning ? 'Scanning...' : 'Scan Markets'}
+            onAction={scanning ? undefined : handleScanSymbols}
+          />
+        ) : (
+          <div className="space-y-1.5 tabular-nums">
+            {candidateRows.map((cand) => (
+              <div
+                key={cand.symbol}
+                className={`flex items-center justify-between p-2.5 rounded-lg border transition-colors ${
+                  cand.isCurrent
+                    ? 'bg-cyan-500/10 border-cyan-500/40 text-theme-primary'
+                    : 'surface-muted border-theme text-theme-primary'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="font-mono font-bold text-xs">{cand.symbol}</span>
+                  {cand.isCurrent ? (
+                    <span className="text-[10px] font-mono font-bold text-cyan-400">CURRENT</span>
+                  ) : (
+                    <span className="text-[10px] text-theme-secondary font-mono truncate">{cand.recommendation}</span>
+                  )}
+                </div>
 
-              <div className="flex items-center gap-2">
-                <span
-                  className={`font-mono font-bold text-xs ${
-                    cand.score >= 85 ? 'text-emerald-400' : cand.score >= 75 ? 'text-cyan-400' : 'text-slate-400'
-                  }`}
-                >
-                  {cand.score}% Edge
-                </span>
-                {onSelectSymbol && !cand.isCurrent && (
-                  <button
-                    onClick={() => {
-                      onSelectSymbol(cand.symbol);
-                      sound.play('click');
-                    }}
-                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white"
-                    title={`Switch active market to ${cand.symbol}`}
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    className={`font-mono font-bold text-xs ${
+                      cand.score >= 80
+                        ? 'text-emerald-400'
+                        : cand.score >= 65
+                        ? 'text-cyan-400'
+                        : 'text-theme-secondary'
+                    }`}
                   >
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                    {cand.score}% Score
+                  </span>
+                  {onSelectSymbol && !cand.isCurrent && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        onSelectSymbol(cand.symbol);
+                        sound.play('click');
+                      }}
+                      className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg surface-card border border-theme hover:border-cyan-500/40 text-theme-secondary hover:text-theme-primary"
+                      title={`Switch active market to ${cand.symbol}`}
+                      aria-label={`Switch active market to ${cand.symbol}`}
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
 };
+

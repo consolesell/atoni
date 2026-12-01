@@ -32,6 +32,19 @@ import { strategyEvolutionManager } from './lib/strategyEvolutionManager';
 import { memoryManager } from './lib/memoryManager';
 import { sessionManager, SessionRecoveryPlan } from './lib/sessionManager';
 import { firebaseSyncManager } from './lib/firebaseSyncManager';
+import {
+  buildAccountHistoryScope,
+  contractIdsMatch,
+  getCanonicalTradeKey,
+  isLosingTrade,
+  isOpenTrade,
+  isTerminalTrade,
+  localContractHistoryStore,
+  mergeTradeLists,
+  mergeTradeRecords,
+  normalizeContractId,
+  normalizeSettledResult,
+} from './lib/contractLifecycle';
 import { configurationManager, DEFAULT_EARLY_EXIT_POLICY } from './lib/configurationManager';
 import { isDemoAccount } from './lib/derivAccounts';
 import { DERIV_SYMBOLS, getSymbolDetails } from './lib/derivSymbols';
@@ -128,7 +141,10 @@ import {
   saveAlertHistory,
   evaluateAlerts,
 } from './lib/alertsEngine';
-import { Bell, Sparkles, AlertTriangle, CheckCircle2, X } from 'lucide-react';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { ActivityCenterModal } from './components/ActivityCenterModal';
+import { formatMoney } from './lib/currency';
+import { Bell, CheckCircle2, X } from 'lucide-react';
 
 export default function App() {
   // Authentication & Persistent Profile
@@ -159,6 +175,7 @@ export default function App() {
   );
   const [currentPrice, setCurrentPrice] = useState<number>(0);
   const [prevPrice, setPrevPrice] = useState<number>(0);
+  const [lastTickAt, setLastTickAt] = useState<number | null>(null);
   const [candles, setCandles] = useState<Candle[]>([]);
   const [tickBuffer, setTickBuffer] = useState<Tick[]>([]);
   const [indicators, setIndicators] = useState<TechnicalIndicators | null>(null);
@@ -238,6 +255,10 @@ export default function App() {
   // Determine current active mode (DEMO vs REAL from profile or default)
   const [localLiveMode, setLocalLiveMode] = useState<boolean>(false);
   const isLiveMode = userProfile ? userProfile.accountMode === 'REAL' : localLiveMode;
+  const historyScope = useMemo(
+    () => buildAccountHistoryScope(loginid, isLiveMode),
+    [loginid, isLiveMode]
+  );
 
   // Subscribe to centralized BalanceManager snapshots and keep staleness reactive
   useEffect(() => {
@@ -260,31 +281,107 @@ export default function App() {
     };
   }, []);
 
-  // Load persistent trade history & evolution from Firestore on user login
+  // Hydrate account-scoped contract history immediately from local storage (zero secrets)
+  useEffect(() => {
+    const localHist = localContractHistoryStore.load(historyScope);
+    hydratedScopeRef.current = historyScope;
+    const prevClosed = closedTradesRef.current.filter((t) => {
+      if (!t.accountId) return !loginid;
+      return loginid ? t.accountId === loginid : false;
+    });
+    const mergedClosed = mergeTradeLists(prevClosed, localHist.closedTrades);
+    closedTradesRef.current = mergedClosed;
+    setClosedTrades(mergedClosed);
+
+    const prevOpen = openTradesRef.current.filter((t) => !t.accountId || !loginid || t.accountId === loginid);
+    const closedKeySet = new Set(mergedClosed.map((t) => getCanonicalTradeKey(t)));
+    const mergedOpen = mergeTradeLists(prevOpen, localHist.openTrades).filter(
+      (t) => isOpenTrade(t) && !closedKeySet.has(getCanonicalTradeKey(t))
+    );
+    openTradesRef.current = mergedOpen;
+    setOpenTrades(mergedOpen);
+  }, [historyScope, loginid]);
+
+  // Persist account-scoped open & closed contract history locally on every change
+  useEffect(() => {
+    if (hydratedScopeRef.current !== historyScope) return;
+    localContractHistoryStore.save(historyScope, openTrades, closedTrades);
+  }, [historyScope, openTrades, closedTrades]);
+
+  // Load & idempotently merge persistent trade history from Firestore (canonical tradingHistory + legacy trades)
   useEffect(() => {
     if (!user) return;
+    let cancelled = false;
     const fetchPersistentData = async () => {
       try {
-        const tradesQ = query(
-          collection(db, 'trades'),
-          where('uid', '==', user.uid),
-          orderBy('timestamp', 'desc'),
-          limit(50)
-        );
-        const snap = await getDocs(tradesQ);
-        const persistedTrades: TradeRecord[] = [];
-        snap.forEach((doc) => {
-          persistedTrades.push(doc.data() as TradeRecord);
+        const remoteRecords: TradeRecord[] = [];
+
+        try {
+          const histSnap = await getDocs(
+            query(collection(db, 'users', user.uid, 'tradingHistory'), limit(150))
+          );
+          histSnap.forEach((d) => {
+            const rec = d.data() as TradeRecord;
+            if (rec && rec.symbol) remoteRecords.push(rec);
+          });
+        } catch (err) {
+          console.warn('Firestore tradingHistory load note:', err);
+        }
+
+        try {
+          const legacySnap = await getDocs(
+            query(collection(db, 'trades'), where('uid', '==', user.uid), limit(100))
+          );
+          legacySnap.forEach((d) => {
+            const rec = d.data() as TradeRecord;
+            if (rec && rec.symbol) remoteRecords.push(rec);
+          });
+        } catch (err) {
+          console.warn('Firestore legacy trades load note:', err);
+        }
+
+        if (cancelled || remoteRecords.length === 0) return;
+
+        const targetMode = isLiveMode ? 'REAL' : 'DEMO';
+        const scopedRemote = remoteRecords.filter((rec) => {
+          if (loginid && rec.accountId) return rec.accountId === loginid;
+          return !rec.mode || rec.mode === targetMode;
         });
-        if (persistedTrades.length > 0) {
-          setClosedTrades(persistedTrades);
+
+        const remoteTerminal = scopedRemote.filter((r) => isTerminalTrade(r));
+        const localHist = localContractHistoryStore.load(historyScope);
+        const mergedClosed = mergeTradeLists(
+          mergeTradeLists(closedTradesRef.current, localHist.closedTrades),
+          remoteTerminal
+        );
+        closedTradesRef.current = mergedClosed;
+        setClosedTrades(mergedClosed);
+        mergedClosed.forEach((t) => {
+          const cid = normalizeContractId(t.contract_id);
+          if (cid) settledAnalyticsAppliedRef.current.add(cid);
+        });
+
+        // Recover any remote open trades not already settled locally
+        const closedKeys = new Set(mergedClosed.map((t) => getCanonicalTradeKey(t)));
+        const remoteOpen = scopedRemote.filter(
+          (r) => isOpenTrade(r) && !closedKeys.has(getCanonicalTradeKey(r))
+        );
+        if (remoteOpen.length > 0) {
+          const mergedOpen = mergeTradeLists(openTradesRef.current, remoteOpen).filter(
+            (t) => isOpenTrade(t) && !closedKeys.has(getCanonicalTradeKey(t))
+          );
+          openTradesRef.current = mergedOpen;
+          setOpenTrades(mergedOpen);
         }
       } catch (err) {
-        console.warn('Firestore trades load note:', err);
+        console.warn('Firestore trades merge note:', err);
       }
     };
-    fetchPersistentData();
-  }, [user]);
+    void fetchPersistentData();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, historyScope, loginid, isLiveMode]);
 
   // Automated Trading Bot
   const [botState, setBotState] = useState<BotState>(() => ({
@@ -354,6 +451,8 @@ export default function App() {
   const [isSettingsDrawerOpen, setIsSettingsDrawerOpen] = useState(false);
   const [isFullscreenWorkspaceOpen, setIsFullscreenWorkspaceOpen] = useState(false);
   const [isAuditLogOpen, setIsAuditLogOpen] = useState(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [isActivityCenterOpen, setIsActivityCenterOpen] = useState(false);
   const [isTourOpen, setIsTourOpen] = useState(false);
   const [selectedCritiqueTrade, setSelectedCritiqueTrade] = useState<TradeRecord | null>(null);
 
@@ -432,9 +531,21 @@ export default function App() {
   const loginidRef = useRef<string | null>(loginid);
   const isLiveModeRef = useRef<boolean>(isLiveMode);
   const addLogRef = useRef<((message: string, type?: 'info' | 'success' | 'warn' | 'error') => void) | null>(null);
-  const settledContractIdsRef = useRef<Set<number | string>>(new Set());
-  const closingContractIdsRef = useRef<Set<number | string>>(new Set());
-  const tslSellRequestedRef = useRef<Set<number | string>>(new Set());
+  const settledContractIdsRef = useRef<Set<string>>(new Set());
+  const settledAnalyticsAppliedRef = useRef<Set<string>>(new Set());
+  const pendingEarlySettlementsRef = useRef<Map<string, any>>(new Map());
+  const closingContractIdsRef = useRef<Set<string>>(new Set());
+  const tslSellRequestedRef = useRef<Set<string>>(new Set());
+  const closedTradesRef = useRef<TradeRecord[]>(closedTrades);
+  const candlesRef = useRef<Candle[]>(candles);
+  const tickBufferRef = useRef<Tick[]>(tickBuffer);
+  const granularityRef = useRef<number>(granularity);
+  const selectedSymbolRef = useRef<string>(selectedSymbol);
+  const lastActiveTickReceiptRef = useRef<number>(0);
+  const isScanningRef = useRef<boolean>(false);
+  const scanBatchCursorRef = useRef<number>(0);
+  const scanCycleCountRef = useRef<number>(0);
+  const hydratedScopeRef = useRef<string | null>(null);
 
   // Keep refs synchronized for async/WS callbacks
   useEffect(() => {
@@ -443,6 +554,21 @@ export default function App() {
   useEffect(() => {
     openTradesRef.current = openTrades;
   }, [openTrades]);
+  useEffect(() => {
+    closedTradesRef.current = closedTrades;
+  }, [closedTrades]);
+  useEffect(() => {
+    candlesRef.current = candles;
+  }, [candles]);
+  useEffect(() => {
+    tickBufferRef.current = tickBuffer;
+  }, [tickBuffer]);
+  useEffect(() => {
+    granularityRef.current = granularity;
+  }, [granularity]);
+  useEffect(() => {
+    selectedSymbolRef.current = selectedSymbol;
+  }, [selectedSymbol]);
   useEffect(() => {
     userRef.current = user;
   }, [user]);
@@ -471,6 +597,18 @@ export default function App() {
       tradeTimeoutsRef.current.forEach((timer) => clearTimeout(timer));
       tradeTimeoutsRef.current.clear();
     };
+  }, []);
+
+  // Global Cmd/Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   // Keep ASIRE snapshot & active symbol synchronized cleanly
@@ -586,42 +724,135 @@ export default function App() {
     openTrades,
   ]);
 
-  // Recover open-contract monitoring once authorized without auto-starting autonomous purchasing
+  const applyBrokerReconciliationSnapshot = useCallback(
+    (params: {
+      openContracts?: any[];
+      settledTransactions?: any[];
+      portfolioVerified?: boolean;
+      statementVerified?: boolean;
+    }) => {
+      const openContracts = params.openContracts || [];
+      const settledTransactions = params.settledTransactions || [];
+      const mode: TradeRecord['mode'] = isLiveModeRef.current ? 'REAL' : 'DEMO';
+
+      const rec = portfolioReconciler.reconcile({
+        openTrades: openTradesRef.current,
+        broker: {
+          openPortfolioContracts: openContracts,
+          settledTransactions,
+          portfolioChecked: params.portfolioVerified,
+          statementChecked: params.statementVerified,
+        },
+      });
+
+      let workingOpen = rec.updatedOpenTrades;
+
+      // 1. Recover any missed settlements from Deriv statement transactions
+      if (settledTransactions.length > 0) {
+        const recoveredSettlements = portfolioReconciler.resolveBrokerStatementSettlements({
+          settledTransactions,
+          openTrades: workingOpen,
+          closedTrades: closedTradesRef.current,
+          mode,
+          accountId: loginidRef.current,
+        });
+
+        if (recoveredSettlements.length > 0) {
+          const recoveredKeys = new Set(recoveredSettlements.map((t) => getCanonicalTradeKey(t)));
+          const mergedClosed = mergeTradeLists(recoveredSettlements, closedTradesRef.current);
+          closedTradesRef.current = mergedClosed;
+          setClosedTrades(mergedClosed);
+
+          workingOpen = workingOpen.filter((t) => !recoveredKeys.has(getCanonicalTradeKey(t)));
+          const currentUser = userRef.current;
+
+          recoveredSettlements.forEach((settled) => {
+            const cid = normalizeContractId(settled.contract_id);
+            if (cid) {
+              settledContractIdsRef.current.add(cid);
+              pendingEarlySettlementsRef.current.delete(cid);
+              if (!settledAnalyticsAppliedRef.current.has(cid)) {
+                settledAnalyticsAppliedRef.current.add(cid);
+                strategyEvolutionManager.recordCompletedTrade(settled, Boolean(settled.isSniperTrade));
+                symbolIntelligenceEngine.recordTradeSettlement(settled);
+              }
+            }
+            if (currentUser?.uid) {
+              void firebaseSyncManager
+                .enqueueSync({
+                  uid: currentUser.uid,
+                  collectionName: 'tradingHistory',
+                  docId: getCanonicalTradeKey(settled),
+                  data: { ...settled, syncStatus: 'PENDING_SYNC' },
+                  updatedAt: settled.lastUpdatedAt ?? Date.now(),
+                  flushImmediately: false,
+                })
+                .catch(() => {});
+            }
+          });
+          addLogRef.current?.(
+            `Recovered ${recoveredSettlements.length} settled Deriv contract(s) from account statement.`,
+            'info'
+          );
+        }
+      }
+
+      // 2. Hydrate any active open portfolio contracts & subscribe live POC updates
+      if (params.portfolioVerified || openContracts.length > 0) {
+        const hydratedOpen = portfolioReconciler.hydrateBrokerPortfolioContracts({
+          openPortfolioContracts: openContracts,
+          existingOpenTrades: workingOpen,
+          closedTrades: closedTradesRef.current,
+          mode,
+          accountId: loginidRef.current,
+          defaultSymbol: selectedSymbolRef.current,
+          sessionId: sessionManager.getSessionId() || null,
+        });
+        openTradesRef.current = hydratedOpen;
+        setOpenTrades(hydratedOpen);
+        openContracts.forEach((oc: any) => {
+          if (oc?.contract_id) {
+            derivWS.subscribeProposalOpenContract(oc.contract_id);
+          }
+        });
+      } else {
+        openTradesRef.current = workingOpen;
+        setOpenTrades(workingOpen);
+      }
+
+      if (!rec.stillPendingReconciliation) {
+        balanceManager.clearReconciliationPending();
+      }
+    },
+    []
+  );
+
+  // Recover open-contract monitoring & missed settlements once authorized without auto-starting autonomy
   useEffect(() => {
     if (!isAuthorized || restoredContractsSubscribedRef.current) return;
     restoredContractsSubscribedRef.current = true;
     const refs = sessionRecoveryPlan.snapshot?.openContractRefs || [];
-    if (refs.length > 0 || sessionRecoveryPlan.requiresReconciliation) {
-      refs.forEach((c) => {
-        derivWS.subscribeProposalOpenContract(c.contractId);
-      });
-      void derivWS
-        .requestReconciliationSnapshot()
-        .then(({ openContracts, settledTransactions, portfolioVerified, statementVerified }) => {
-          portfolioReconciler.reconcile({
-            openTrades: openTradesRef.current,
-            broker: {
-              openPortfolioContracts: openContracts,
-              settledTransactions,
-              portfolioChecked: portfolioVerified,
-              statementChecked: statementVerified,
-            },
-          });
-          if (Array.isArray(openContracts) && openContracts.length > 0) {
-            openContracts.forEach((oc: any) => {
-              if (oc?.contract_id) {
-                derivWS.subscribeProposalOpenContract(oc.contract_id);
-              }
-            });
-            addLogRef.current?.(
-              `Resumed monitoring ${openContracts.length} open Deriv contract(s) safely after startup.`,
-              'info'
-            );
-          }
-        })
-        .catch(() => {});
-    }
-  }, [isAuthorized, sessionRecoveryPlan]);
+    refs.forEach((c) => {
+      derivWS.subscribeProposalOpenContract(c.contractId);
+    });
+    void derivWS
+      .requestReconciliationSnapshot()
+      .then(({ openContracts, settledTransactions, portfolioVerified, statementVerified }) => {
+        applyBrokerReconciliationSnapshot({
+          openContracts,
+          settledTransactions,
+          portfolioVerified,
+          statementVerified,
+        });
+        if (Array.isArray(openContracts) && openContracts.length > 0) {
+          addLogRef.current?.(
+            `Resumed monitoring ${openContracts.length} open Deriv contract(s) safely after startup.`,
+            'info'
+          );
+        }
+      })
+      .catch(() => {});
+  }, [isAuthorized, sessionRecoveryPlan, applyBrokerReconciliationSnapshot]);
 
   // 10-Minute Intelligent Auto-Sync payload registration & listener
   useEffect(() => {
@@ -747,41 +978,158 @@ export default function App() {
 
   // Deriv contract live settlement handler for proposal_open_contract / sell events
   const handleDerivContractSettled = useCallback((poc: any) => {
-    const contractId = poc.contract_id;
-    if (!contractId || settledContractIdsRef.current.has(contractId)) return;
+    const contractId = normalizeContractId(poc?.contract_id);
+    if (!contractId) return;
 
-    const trade =
-      openTradesRef.current.find((t) => t.contract_id === contractId || t.id === String(contractId)) ||
-      (openTradesRef.current.length === 1 && !openTradesRef.current[0].contract_id ? openTradesRef.current[0] : undefined);
+    const trade = openTradesRef.current.find((t) =>
+      contractIdsMatch(t.contract_id ?? t.id, contractId)
+    );
+    const existingClosed = closedTradesRef.current.find((t) =>
+      contractIdsMatch(t.contract_id ?? t.id, contractId)
+    );
 
-    if (!trade) return;
+    // Late enrichment path: contract already settled (e.g. via fast `sell` response) and now POC delivers final exit ticks
+    if (!trade) {
+      if (existingClosed) {
+        const profitVal =
+          typeof poc.profit === 'number'
+            ? Number(poc.profit.toFixed(2))
+            : typeof poc.sell_price === 'number'
+            ? Number((poc.sell_price - existingClosed.amount).toFixed(2))
+            : existingClosed.profit;
+        const exitSpot =
+          typeof poc.exit_tick === 'number'
+            ? poc.exit_tick
+            : typeof poc.exit_tick_value === 'number'
+            ? poc.exit_tick_value
+            : typeof poc.sell_spot === 'number'
+            ? poc.sell_spot
+            : typeof poc.current_spot === 'number'
+            ? poc.current_spot
+            : undefined;
+        const isSoldEarly = poc.status === 'sold' || Boolean(existingClosed.earlyExited);
+        const normalizedRes = normalizeSettledResult({
+          pocStatus: poc.status,
+          profit: profitVal,
+          earlyExited: isSoldEarly,
+        });
+        const enrichedClosed = mergeTradeRecords(existingClosed, {
+          id: existingClosed.id,
+          contract_id: poc.contract_id ?? existingClosed.contract_id ?? contractId,
+          profit: profitVal,
+          profitPercentage:
+            typeof poc.profit_percentage === 'number'
+              ? Number(poc.profit_percentage.toFixed(1))
+              : existingClosed.profitPercentage,
+          exitPrice: exitSpot ?? existingClosed.exitPrice,
+          exitSpot: exitSpot ?? existingClosed.exitSpot,
+          sellPrice: typeof poc.sell_price === 'number' ? poc.sell_price : existingClosed.sellPrice,
+          payout: typeof poc.payout === 'number' ? Number(poc.payout.toFixed(2)) : existingClosed.payout,
+          result: normalizedRes,
+          earlyExited: isSoldEarly,
+          exitReason: poc.exit_reason || existingClosed.exitReason,
+          status: poc.status || existingClosed.status,
+          dateStart: poc.date_start ?? existingClosed.dateStart,
+          dateExpiry: poc.date_expiry ?? existingClosed.dateExpiry,
+          settlementSource: poc.status ? 'POC_STREAM' : existingClosed.settlementSource,
+          lastUpdatedAt: Date.now(),
+        });
+
+        const nextClosed = mergeTradeLists([enrichedClosed], closedTradesRef.current);
+        closedTradesRef.current = nextClosed;
+        setClosedTrades(nextClosed);
+
+        const currentUser = userRef.current;
+        if (currentUser?.uid) {
+          void firebaseSyncManager
+            .enqueueSync({
+              uid: currentUser.uid,
+              collectionName: 'tradingHistory',
+              docId: getCanonicalTradeKey(enrichedClosed),
+              data: { ...enrichedClosed, syncStatus: 'PENDING_SYNC' },
+              version: 3,
+              updatedAt: Date.now(),
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
+      // Contract settled before `executePurchase` inserted `enrichedTrade` into `openTradesRef`: buffer it cleanly
+      if (isExecutingRef.current || !poc.symbol || typeof poc.buy_price !== 'number') {
+        pendingEarlySettlementsRef.current.set(contractId, poc);
+        return;
+      }
+      // Recovered standalone POC settlement not currently tracked in openTrades
+      const fallbackTrade: TradeRecord = {
+        id: contractId,
+        contract_id: poc.contract_id,
+        timestamp: poc.date_start ? new Date(poc.date_start * 1000).toISOString() : new Date().toISOString(),
+        mode: isLiveModeRef.current ? 'REAL' : 'DEMO',
+        symbol: String(poc.symbol || poc.underlying),
+        amount: Number(poc.buy_price.toFixed(2)),
+        decision: String(poc.contract_type || '').toUpperCase().includes('PUT') ? 'PUT' : 'CALL',
+        result: 'PENDING',
+        profit: 0,
+        payout: typeof poc.payout === 'number' ? Number(poc.payout.toFixed(2)) : undefined,
+        confidence: 0.65,
+        agent: 'Deriv Stream',
+        regime: 'NEUTRAL',
+        duration: 1,
+        durationUnit: 'minutes',
+        entryPrice: typeof poc.entry_spot === 'number' ? poc.entry_spot : typeof poc.entry_tick === 'number' ? poc.entry_tick : 0,
+        entrySpot: typeof poc.entry_spot === 'number' ? poc.entry_spot : typeof poc.entry_tick === 'number' ? poc.entry_tick : undefined,
+        isDerivRealTime: true,
+        accountId: loginidRef.current ?? undefined,
+      };
+      openTradesRef.current = [fallbackTrade, ...openTradesRef.current];
+    }
+
+    const activeTrade =
+      trade ??
+      openTradesRef.current.find((t) => contractIdsMatch(t.contract_id ?? t.id, contractId));
+    if (!activeTrade) return;
 
     settledContractIdsRef.current.add(contractId);
+    pendingEarlySettlementsRef.current.delete(contractId);
     closingContractIdsRef.current.delete(contractId);
     tslSellRequestedRef.current.delete(contractId);
 
     openTradesRef.current = openTradesRef.current.filter(
-      (t) => t.id !== trade.id && t.contract_id !== contractId && t.id !== String(contractId)
+      (t) => !contractIdsMatch(t.contract_id ?? t.id, contractId) && t.id !== activeTrade.id
     );
     setOpenTrades((currOpen) =>
-      currOpen.filter((t) => t.id !== trade.id && t.contract_id !== contractId && t.id !== String(contractId))
+      currOpen.filter(
+        (t) => !contractIdsMatch(t.contract_id ?? t.id, contractId) && t.id !== activeTrade.id
+      )
     );
 
-    const timer = tradeTimeoutsRef.current.get(trade.id);
+    const timer = tradeTimeoutsRef.current.get(activeTrade.id);
     if (timer) {
       clearTimeout(timer);
-      tradeTimeoutsRef.current.delete(trade.id);
+      tradeTimeoutsRef.current.delete(activeTrade.id);
     }
 
     const profit =
       typeof poc.profit === 'number'
         ? Number(poc.profit.toFixed(2))
         : typeof poc.sell_price === 'number'
-        ? Number((poc.sell_price - trade.amount).toFixed(2))
+        ? Number((poc.sell_price - activeTrade.amount).toFixed(2))
         : typeof poc.bid_price === 'number'
-        ? Number((poc.bid_price - trade.amount).toFixed(2))
+        ? Number((poc.bid_price - activeTrade.amount).toFixed(2))
         : 0;
-    const won = poc.status ? poc.status === 'won' || profit > 0 : profit > 0;
+    const isSoldEarly = poc.status === 'sold' || Boolean(activeTrade.earlyExited);
+    const canonicalResult = normalizeSettledResult({
+      pocStatus: poc.status,
+      profit,
+      earlyExited: isSoldEarly,
+    });
+    const won = canonicalResult === 'WIN' || (canonicalResult === 'SOLD' && profit > 0);
+    const tradeSymbol = activeTrade.symbol || poc.symbol || poc.underlying;
+    const safeLiveFallback =
+      tradeSymbol && tradeSymbol === selectedSymbolRef.current && currentPriceRef.current > 0
+        ? currentPriceRef.current
+        : activeTrade.currentSpot;
     const exitPrice =
       typeof poc.exit_tick === 'number'
         ? poc.exit_tick
@@ -789,7 +1137,9 @@ export default function App() {
         ? poc.exit_tick_value
         : typeof poc.sell_spot === 'number'
         ? poc.sell_spot
-        : poc.current_spot ?? currentPriceRef.current;
+        : typeof poc.current_spot === 'number'
+        ? poc.current_spot
+        : safeLiveFallback;
 
     // Authoritative balance reconciliation directly from Deriv settlement response
     if (typeof poc.balance_after === 'number') {
@@ -804,66 +1154,81 @@ export default function App() {
     }
 
     const settledNow = Date.now();
-    const entryMs = new Date(trade.timestamp).getTime();
+    const entryMs = new Date(activeTrade.timestamp).getTime();
     const actualHoldingMs = Math.max(500, Number.isFinite(entryMs) ? settledNow - entryMs : 1000);
-    const isSoldEarly = poc.status === 'sold' || Boolean(trade.earlyExited);
     const displayDur = formatDurationLabel(
-      trade.requestedDuration ?? trade.duration,
-      (trade.requestedDurationUnit ?? trade.durationUnit ?? 'minutes') as TradeDurationUnit
+      activeTrade.requestedDuration ?? activeTrade.duration,
+      (activeTrade.requestedDurationUnit ?? activeTrade.durationUnit ?? 'minutes') as TradeDurationUnit
     );
 
-    const settled: TradeRecord = {
-      ...trade,
-      contract_id: contractId,
+    const settled: TradeRecord = mergeTradeRecords(activeTrade, {
+      id: contractId,
+      contract_id: poc.contract_id ?? activeTrade.contract_id ?? contractId,
       profit,
       profitPercentage:
         typeof poc.profit_percentage === 'number'
           ? Number(poc.profit_percentage.toFixed(1))
-          : Number(((profit / Math.max(trade.amount, 0.01)) * 100).toFixed(1)),
+          : Number(((profit / Math.max(activeTrade.amount, 0.01)) * 100).toFixed(1)),
+      payout: typeof poc.payout === 'number' ? Number(poc.payout.toFixed(2)) : activeTrade.payout,
       exitPrice,
+      exitSpot: exitPrice,
+      sellPrice: typeof poc.sell_price === 'number' ? poc.sell_price : activeTrade.sellPrice,
       exitReason:
         poc.exit_reason ||
-        (poc.status === 'sold' ? 'Sold at Deriv Market Bid' : won ? 'Deriv Expiry Win' : 'Deriv Expiry Loss'),
-      result: won ? 'WIN' : 'LOSS',
+        (isSoldEarly
+          ? 'Sold at Deriv Market Bid'
+          : won
+          ? 'Deriv Expiry Win'
+          : 'Deriv Expiry Loss'),
+      result: canonicalResult,
       holdMs: Math.max(1000, actualHoldingMs),
       actualSaleTime: settledNow,
       actualHoldingMs,
       earlyExited: isSoldEarly,
-      // Explicitly preserve requested duration, broker-confirmed expiry, and chart timeframe independently
-      requestedDuration: trade.requestedDuration ?? trade.duration,
-      requestedDurationUnit: trade.requestedDurationUnit ?? trade.durationUnit,
-      brokerConfirmedStartMs: trade.brokerConfirmedStartMs,
-      brokerConfirmedExpiryMs: trade.brokerConfirmedExpiryMs,
-      chartTimeframeSeconds: trade.chartTimeframeSeconds,
+      requestedDuration: activeTrade.requestedDuration ?? activeTrade.duration,
+      requestedDurationUnit: activeTrade.requestedDurationUnit ?? activeTrade.durationUnit,
+      brokerConfirmedStartMs: activeTrade.brokerConfirmedStartMs,
+      brokerConfirmedExpiryMs: activeTrade.brokerConfirmedExpiryMs,
+      chartTimeframeSeconds: activeTrade.chartTimeframeSeconds,
       status: poc.status || (won ? 'won' : 'lost'),
       isDerivRealTime: true,
-    };
+      accountId: activeTrade.accountId ?? loginidRef.current ?? undefined,
+      settlementSource: poc.status === 'sold' && !poc.exit_tick ? 'SELL_RESPONSE' : 'POC_STREAM',
+      syncStatus: 'PENDING_SYNC',
+      settledAt: settledNow,
+      lastUpdatedAt: settledNow,
+    });
+
+    const nextClosed = mergeTradeLists([settled], closedTradesRef.current);
+    closedTradesRef.current = nextClosed;
+    setClosedTrades(nextClosed);
 
     const currentUser = userRef.current;
-    if (currentUser) {
-      setDoc(doc(db, 'trades', trade.id), {
-        ...settled,
-        uid: currentUser.uid,
-      }).catch((err) => console.warn('Firestore settle persist note:', err));
+    if (currentUser?.uid) {
       void firebaseSyncManager
         .enqueueSync({
           uid: currentUser.uid,
           collectionName: 'tradingHistory',
-          docId: settled.id,
+          docId: getCanonicalTradeKey(settled),
           data: settled,
-          updatedAt: Date.now(),
+          version: 2,
+          updatedAt: settledNow,
         })
         .catch(() => {});
     }
 
-    // Attribute settled outcome to StrategyEvolutionManager & check degradation rollback
+    // Apply analytics, strategy learning, ASIRE attribution, Martingale & bot stats strictly once per contract_id
+    if (settledAnalyticsAppliedRef.current.has(contractId)) {
+      return;
+    }
+    settledAnalyticsAppliedRef.current.add(contractId);
+
     const stratResult = strategyEvolutionManager.recordCompletedTrade(settled, Boolean(settled.isSniperTrade));
     if (stratResult.rollbackTriggered && stratResult.rollbackReason) {
       addLogRef.current?.(`⚠️ [STRATEGY ROLLBACK] ${stratResult.rollbackReason}`, 'warn');
       hostToast('Strategy auto-rolled back to stable parent');
     }
 
-    // Persist verified trade outcome into Persistent MemoryManager
     const memRes = memoryManager.upsert({
       category: 'OPERATIONAL',
       trustSource: 'VERIFIED_FACT',
@@ -883,7 +1248,7 @@ export default function App() {
         earlyExited: settled.earlyExited,
       },
     });
-    if (currentUser && memRes.stored) {
+    if (currentUser?.uid && memRes.stored) {
       void firebaseSyncManager
         .enqueueSync({
           uid: currentUser.uid,
@@ -897,20 +1262,19 @@ export default function App() {
         .catch(() => {});
     }
 
-    setClosedTrades((currClosed) => [settled, ...currClosed.filter((t) => t.id !== trade.id)]);
     symbolIntelligenceEngine.recordTradeSettlement(settled);
 
     auditLogger.record({
       type: 'AUTONOMOUS_TRADE',
-      symbol: trade.symbol,
+      symbol: activeTrade.symbol,
       action: won ? 'DERIV_CONTRACT_WIN' : 'DERIV_CONTRACT_LOSS',
-      reason: `Deriv contract #${contractId} settled (${displayDur}, held ${(actualHoldingMs / 1000).toFixed(1)}s) at ${exitPrice}`,
+      reason: `Deriv contract #${contractId} settled (${displayDur}, held ${(actualHoldingMs / 1000).toFixed(1)}s) at ${exitPrice ?? 'N/A'}`,
       pnlImpact: profit,
       metadata: {
         contractId,
-        stake: trade.amount,
+        stake: activeTrade.amount,
         exitPrice,
-        mode: trade.mode,
+        mode: activeTrade.mode,
         requestedDuration: settled.requestedDuration,
         requestedDurationUnit: settled.requestedDurationUnit,
         chartTimeframeSeconds: settled.chartTimeframeSeconds,
@@ -927,7 +1291,7 @@ export default function App() {
       const outcome = processMartingaleTradeOutcome(
         martingaleStateRef.current,
         won,
-        trade.amount,
+        activeTrade.amount,
         profit,
         Number(poc.balance_after.toFixed(2))
       );
@@ -940,7 +1304,7 @@ export default function App() {
 
     setAgents((prevAgents) =>
       prevAgents.map((ag) => {
-        if (ag.name === trade.agent || trade.agent.includes(ag.displayName)) {
+        if (ag.name === activeTrade.agent || activeTrade.agent.includes(ag.displayName)) {
           const wins = won ? ag.wins + 1 : ag.wins;
           const trades = ag.trades + 1;
           return {
@@ -969,8 +1333,12 @@ export default function App() {
     hostHaptic(won ? 'success' : 'error');
     addLogRef.current?.(
       `Deriv contract #${contractId} settled: ${
-        won ? 'WIN (+$' + profit.toFixed(2) + ')' : 'LOSS (-$' + Math.abs(profit).toFixed(2) + ')'
-      } (Exit: ${exitPrice})`,
+        canonicalResult === 'SOLD'
+          ? `SOLD (${profit >= 0 ? '+$' : '-$'}${Math.abs(profit).toFixed(2)})`
+          : won
+          ? `WIN (+$${profit.toFixed(2)})`
+          : `LOSS (-$${Math.abs(profit).toFixed(2)})`
+      }${exitPrice !== undefined ? ` (Exit: ${exitPrice})` : ''}`,
       won ? 'success' : 'error'
     );
   }, []);
@@ -981,6 +1349,7 @@ export default function App() {
     setCandles([]);
     setCurrentPrice(0);
     setPrevPrice(0);
+    setLastTickAt(null);
 
     derivWS.connect();
     derivWS.fetchCandles(selectedSymbol, granularity, 120);
@@ -1000,6 +1369,9 @@ export default function App() {
         const rawQuote = tick.quote ?? tick.price;
         if (typeof rawQuote !== 'number' || isNaN(rawQuote)) return;
         const newQuote = Number(rawQuote.toFixed(decimals));
+        const now = Date.now();
+        lastActiveTickReceiptRef.current = now;
+        setLastTickAt(now);
 
         setPrevPrice(currentPriceRef.current || newQuote);
         setCurrentPrice(newQuote);
@@ -1077,6 +1449,7 @@ export default function App() {
           const lastClose = data.candles[data.candles.length - 1].close;
           setCurrentPrice(lastClose);
           setPrevPrice(lastClose);
+          setLastTickAt(Date.now());
         }
       } else if (data.msg_type === 'authorize' && data.authorize) {
         const activeId = data.authorize.loginid || data.authorize.account_id || null;
@@ -1106,37 +1479,30 @@ export default function App() {
         }
         void derivWS.fetchContractsForSymbol(selectedSymbol, data.authorize.currency).catch(() => {});
       } else if (data.msg_type === 'connection_state') {
-        if (data.state === 'ONLINE' && portfolioReconciler.hasPendingReconciliation()) {
-          derivWS.requestReconciliationSnapshot().then(({ openContracts, settledTransactions, portfolioVerified, statementVerified }) => {
-            const rec = portfolioReconciler.reconcile({
-              openTrades: openTradesRef.current,
-              broker: {
-                openPortfolioContracts: openContracts,
+        if (data.state === 'ONLINE') {
+          derivWS
+            .requestReconciliationSnapshot()
+            .then(({ openContracts, settledTransactions, portfolioVerified, statementVerified }) => {
+              applyBrokerReconciliationSnapshot({
+                openContracts,
                 settledTransactions,
-                portfolioChecked: portfolioVerified,
-                statementChecked: statementVerified,
-              },
-            });
-            openTradesRef.current = rec.updatedOpenTrades;
-            setOpenTrades(rec.updatedOpenTrades);
-            if (!rec.stillPendingReconciliation) {
-              balanceManager.clearReconciliationPending();
+                portfolioVerified,
+                statementVerified,
+              });
               addLogRef.current?.('Portfolio & statement reconciliation complete against Deriv broker snapshot.', 'info');
-            }
-          }).catch(() => {});
+            })
+            .catch(() => {});
         }
-      } else if (data.msg_type === 'portfolio' && data.portfolio) {
-        if (portfolioReconciler.hasPendingReconciliation() && Array.isArray(data.portfolio.contracts)) {
-          const rec = portfolioReconciler.reconcile({
-            openTrades: openTradesRef.current,
-            broker: { openPortfolioContracts: data.portfolio.contracts },
-          });
-          openTradesRef.current = rec.updatedOpenTrades;
-          setOpenTrades(rec.updatedOpenTrades);
-          if (!rec.stillPendingReconciliation) {
-            balanceManager.clearReconciliationPending();
-          }
-        }
+      } else if (data.msg_type === 'portfolio' && data.portfolio && Array.isArray(data.portfolio.contracts)) {
+        applyBrokerReconciliationSnapshot({
+          openContracts: data.portfolio.contracts,
+          portfolioVerified: true,
+        });
+      } else if (data.msg_type === 'statement' && data.statement && Array.isArray(data.statement.transactions)) {
+        applyBrokerReconciliationSnapshot({
+          settledTransactions: data.statement.transactions,
+          statementVerified: true,
+        });
       } else if (data.msg_type === 'balance' && data.balance) {
         const bal = data.balance;
         const activeLoginId = loginidRef.current;
@@ -1158,52 +1524,46 @@ export default function App() {
         setIsRefreshingBalance(false);
       } else if (data.msg_type === 'proposal_open_contract' && data.proposal_open_contract) {
         const poc = data.proposal_open_contract;
-        const contractId = poc.contract_id;
+        const contractId = normalizeContractId(poc.contract_id);
 
         if (contractId) {
           openTradesRef.current = openTradesRef.current.map((trade) => {
-            const isMatch =
-              trade.contract_id === contractId ||
-              trade.id === String(contractId) ||
-              (openTradesRef.current.length === 1 && !trade.contract_id);
-            if (isMatch) {
-              return {
-                ...trade,
-                contract_id: contractId,
-                amount: typeof poc.buy_price === 'number' ? Number(poc.buy_price.toFixed(2)) : trade.amount,
-                payout: typeof poc.payout === 'number' ? Number(poc.payout.toFixed(2)) : trade.payout,
-                profit: typeof poc.profit === 'number' ? Number(poc.profit.toFixed(2)) : trade.profit,
-                profitPercentage:
-                  typeof poc.profit_percentage === 'number'
-                    ? Number(poc.profit_percentage.toFixed(1))
-                    : trade.profitPercentage,
-                bidPrice: typeof poc.bid_price === 'number' ? poc.bid_price : trade.bidPrice,
-                currentSpot: typeof poc.current_spot === 'number' ? poc.current_spot : trade.currentSpot,
-                barrier: poc.barrier ?? trade.barrier,
-                isDerivRealTime: true,
-                isValidToSell:
-                  poc.is_sold !== 1 && (poc.is_valid_to_sell === 1 || poc.is_valid_to_sell === true),
-                status: poc.status,
-                dateExpiry: poc.date_expiry,
-                dateStart: poc.date_start,
-              };
+            if (!contractIdsMatch(trade.contract_id ?? trade.id, contractId)) {
+              return trade;
             }
-            return trade;
+            return {
+              ...trade,
+              contract_id: poc.contract_id,
+              amount: typeof poc.buy_price === 'number' ? Number(poc.buy_price.toFixed(2)) : trade.amount,
+              payout: typeof poc.payout === 'number' ? Number(poc.payout.toFixed(2)) : trade.payout,
+              profit: typeof poc.profit === 'number' ? Number(poc.profit.toFixed(2)) : trade.profit,
+              profitPercentage:
+                typeof poc.profit_percentage === 'number'
+                  ? Number(poc.profit_percentage.toFixed(1))
+                  : trade.profitPercentage,
+              bidPrice: typeof poc.bid_price === 'number' ? poc.bid_price : trade.bidPrice,
+              currentSpot: typeof poc.current_spot === 'number' ? poc.current_spot : trade.currentSpot,
+              barrier: poc.barrier ?? trade.barrier,
+              isDerivRealTime: true,
+              isValidToSell:
+                poc.is_sold !== 1 && (poc.is_valid_to_sell === 1 || poc.is_valid_to_sell === true),
+              status: poc.status,
+              dateExpiry: poc.date_expiry ?? trade.dateExpiry,
+              dateStart: poc.date_start ?? trade.dateStart,
+              lastUpdatedAt: Date.now(),
+            };
           });
-        }
 
-        setOpenTrades((prev) => {
-          let matched = false;
-          const next = prev.map((trade) => {
-            const isMatch =
-              trade.contract_id === contractId ||
-              trade.id === String(contractId) ||
-              (prev.length === 1 && !trade.contract_id);
-            if (isMatch) {
+          setOpenTrades((prev) => {
+            let matched = false;
+            const next = prev.map((trade) => {
+              if (!contractIdsMatch(trade.contract_id ?? trade.id, contractId)) {
+                return trade;
+              }
               matched = true;
               return {
                 ...trade,
-                contract_id: contractId,
+                contract_id: poc.contract_id,
                 amount: typeof poc.buy_price === 'number' ? Number(poc.buy_price.toFixed(2)) : trade.amount,
                 payout: typeof poc.payout === 'number' ? Number(poc.payout.toFixed(2)) : trade.payout,
                 profit: typeof poc.profit === 'number' ? Number(poc.profit.toFixed(2)) : trade.profit,
@@ -1218,21 +1578,27 @@ export default function App() {
                 isValidToSell:
                   poc.is_sold !== 1 && (poc.is_valid_to_sell === 1 || poc.is_valid_to_sell === true),
                 status: poc.status,
-                dateExpiry: poc.date_expiry,
-                dateStart: poc.date_start,
+                dateExpiry: poc.date_expiry ?? trade.dateExpiry,
+                dateStart: poc.date_start ?? trade.dateStart,
+                lastUpdatedAt: Date.now(),
               };
-            }
-            return trade;
+            });
+            return matched ? next : prev;
           });
-          return matched ? next : prev;
-        });
+        }
 
-        if (poc.is_sold === 1 || poc.status === 'won' || poc.status === 'lost' || poc.status === 'sold') {
+        if (
+          poc.is_sold === 1 ||
+          poc.status === 'won' ||
+          poc.status === 'lost' ||
+          poc.status === 'sold' ||
+          poc.status === 'cancelled'
+        ) {
           handleDerivContractSettled(poc);
         }
       } else if (data.msg_type === 'buy' && data.buy) {
         const buyData = data.buy;
-        const contractId = buyData.contract_id;
+        const contractId = normalizeContractId(buyData.contract_id);
         if (typeof buyData.balance_after === 'number') {
           const nextBal = Number(buyData.balance_after.toFixed(2));
           setBalance(nextBal);
@@ -1240,46 +1606,52 @@ export default function App() {
           updateBalancesRef.current?.(isVirt ? nextBal : undefined, !isVirt ? nextBal : undefined);
         }
         if (contractId) {
-          const alreadyLinked = openTradesRef.current.some((t) => t.contract_id === contractId);
+          const alreadyLinked = openTradesRef.current.some((t) =>
+            contractIdsMatch(t.contract_id ?? t.id, contractId)
+          );
           if (!alreadyLinked) {
             let linkedRef = false;
             openTradesRef.current = openTradesRef.current.map((t) => {
-              if (!linkedRef && !t.contract_id) {
+              if (!linkedRef && !normalizeContractId(t.contract_id)) {
                 linkedRef = true;
                 const pendingTimer = tradeTimeoutsRef.current.get(t.id);
                 if (pendingTimer) {
                   clearTimeout(pendingTimer);
                   tradeTimeoutsRef.current.delete(t.id);
                 }
-                portfolioReconciler.markIntentConfirmed(t.id, contractId);
+                portfolioReconciler.markIntentConfirmed(t.id, buyData.contract_id);
                 return {
                   ...t,
-                  contract_id: contractId,
+                  contract_id: buyData.contract_id,
                   amount: typeof buyData.buy_price === 'number' ? Number(buyData.buy_price.toFixed(2)) : t.amount,
                   payout: typeof buyData.payout === 'number' ? Number(buyData.payout.toFixed(2)) : t.payout,
                   isDerivRealTime: true,
+                  accountId: t.accountId ?? loginidRef.current ?? undefined,
+                  lastUpdatedAt: Date.now(),
                 };
               }
               return t;
             });
             setOpenTrades((prev) => {
-              if (prev.some((t) => t.contract_id === contractId)) return prev;
+              if (prev.some((t) => contractIdsMatch(t.contract_id ?? t.id, contractId))) return prev;
               let linked = false;
               return prev.map((t) => {
-                if (!linked && !t.contract_id) {
+                if (!linked && !normalizeContractId(t.contract_id)) {
                   linked = true;
                   return {
                     ...t,
-                    contract_id: contractId,
+                    contract_id: buyData.contract_id,
                     amount: typeof buyData.buy_price === 'number' ? Number(buyData.buy_price.toFixed(2)) : t.amount,
                     payout: typeof buyData.payout === 'number' ? Number(buyData.payout.toFixed(2)) : t.payout,
                     isDerivRealTime: true,
+                    accountId: t.accountId ?? loginidRef.current ?? undefined,
+                    lastUpdatedAt: Date.now(),
                   };
                 }
                 return t;
               });
             });
-            derivWS.subscribeProposalOpenContract(contractId);
+            derivWS.subscribeProposalOpenContract(buyData.contract_id);
             addLogRef.current?.(`Deriv contract #${contractId} confirmed. Streaming live real-time P/L.`, 'info');
           }
         }
@@ -1287,7 +1659,8 @@ export default function App() {
         setIsExecuting(false);
       } else if (data.msg_type === 'sell' && data.sell) {
         const sellData = data.sell;
-        const soldContractId = sellData.contract_id ?? data.echo_req?.sell;
+        const rawSoldId = sellData.contract_id ?? data.echo_req?.sell;
+        const soldContractId = normalizeContractId(rawSoldId);
         if (typeof sellData.balance_after === 'number') {
           const exactBal = Number(sellData.balance_after.toFixed(2));
           setBalance(exactBal);
@@ -1295,24 +1668,28 @@ export default function App() {
           updateBalancesRef.current?.(isVirt ? exactBal : undefined, !isVirt ? exactBal : undefined);
         }
         if (soldContractId && !settledContractIdsRef.current.has(soldContractId)) {
-          const matchedTrade = openTradesRef.current.find(
-            (t) => t.contract_id === soldContractId || t.id === String(soldContractId)
+          const matchedTrade = openTradesRef.current.find((t) =>
+            contractIdsMatch(t.contract_id ?? t.id, soldContractId)
           );
           const realProfit =
             typeof sellData.sold_for === 'number' && matchedTrade
               ? Number((sellData.sold_for - matchedTrade.amount).toFixed(2))
               : undefined;
+          const safeSpot =
+            matchedTrade && matchedTrade.symbol === selectedSymbolRef.current && currentPriceRef.current > 0
+              ? currentPriceRef.current
+              : matchedTrade?.currentSpot;
           handleDerivContractSettled({
-            contract_id: soldContractId,
+            contract_id: rawSoldId,
             profit: realProfit,
             sell_price: sellData.sold_for,
             balance_after: sellData.balance_after,
             status: 'sold',
-            current_spot: currentPriceRef.current,
+            current_spot: safeSpot,
           });
         }
       } else if (data.error && (data.msg_type === 'sell' || data.echo_req?.sell)) {
-        const sellContractId = data.echo_req?.sell;
+        const sellContractId = normalizeContractId(data.echo_req?.sell);
         if (sellContractId) {
           closingContractIdsRef.current.delete(sellContractId);
           tslSellRequestedRef.current.delete(sellContractId);
@@ -1323,7 +1700,7 @@ export default function App() {
           'warn'
         );
       } else if (data.error && (data.msg_type === 'buy' || data.echo_req?.buy)) {
-        const failedPending = openTradesRef.current.find((t) => !t.contract_id);
+        const failedPending = openTradesRef.current.find((t) => !normalizeContractId(t.contract_id));
         if (failedPending) {
           const timer = tradeTimeoutsRef.current.get(failedPending.id);
           if (timer) {
@@ -1348,6 +1725,8 @@ export default function App() {
         hostToast(errMsg);
       } else if (data.msg_type === 'auth_required' || data.msg_type === 'deriv_logout') {
         settledContractIdsRef.current.clear();
+        settledAnalyticsAppliedRef.current.clear();
+        pendingEarlySettlementsRef.current.clear();
         closingContractIdsRef.current.clear();
         tslSellRequestedRef.current.clear();
         setIsAuthorized(false);
@@ -1363,7 +1742,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [selectedSymbol, granularity, decimals, handleDerivContractSettled]);
+  }, [selectedSymbol, granularity, decimals, handleDerivContractSettled, applyBrokerReconciliationSnapshot]);
 
   // 2. Technical Indicators, Candlestick Pattern Recognition, & Multi-Agent Deliberation
   // Offloaded to dedicated Web Worker to maintain silky 60fps UI thread performance during high-frequency tick streams
@@ -1418,7 +1797,7 @@ export default function App() {
   // 2b-ii. Single Authoritative Adaptive Contract Duration Engine (ACDE) Evaluation
   const acdeEvaluation = useMemo<ACDEResult | null>(() => {
     if (!candles || candles.length < 5) return null;
-    const lastLoss = closedTrades.find((t) => t.symbol === selectedSymbol && t.result === 'LOSS');
+    const lastLoss = closedTrades.find((t) => t.symbol === selectedSymbol && isLosingTrade(t));
     return acde.computeMarketAwareDuration({
       symbol: selectedSymbol,
       contractType: direction,
@@ -1783,78 +2162,191 @@ export default function App() {
     addLog,
   ]);
 
-  // Periodic ASIRE Multi-Symbol Intelligence Scanner
+  // Periodic ASIRE Full-Universe Fair Rotating Multi-Symbol Intelligence Scanner
   useEffect(() => {
     let cancelled = false;
 
     const runMultiSymbolScan = async () => {
-      if (cancelled) return;
-      const universe = configurationManager.getSnapshot().autonomy.allowedSymbols || botState.allowedRotationSymbols;
-      const scanList = Array.from(new Set([selectedSymbol, ...universe])).slice(0, 6);
-      const activeSet = new Set(await derivWS.fetchActiveSymbols().catch(() => []));
+      if (cancelled || isScanningRef.current) return;
+      isScanningRef.current = true;
+      const scanStartedAt = Date.now();
+      scanCycleCountRef.current += 1;
 
-      const feeds: Record<string, SymbolFeedInput> = {};
-      const candlesBySymbol: Record<string, Candle[]> = {};
+      try {
+        const activeSym = selectedSymbolRef.current;
+        const gran = granularityRef.current;
+        const rawUniverse =
+          configurationManager.getSnapshot().autonomy.allowedSymbols ||
+          botStateRef.current.allowedRotationSymbols;
+        const uniqueUniverse = Array.from(new Set([activeSym, ...(rawUniverse || [])].filter(Boolean)));
+        const others = uniqueUniverse.filter((s) => s !== activeSym);
 
-      for (const sym of scanList) {
+        const MAX_TAIL_PER_BATCH = 5;
+        let batchTail: string[] = [];
+        if (others.length <= MAX_TAIL_PER_BATCH) {
+          batchTail = others;
+          scanBatchCursorRef.current = 0;
+        } else {
+          const start = scanBatchCursorRef.current % others.length;
+          for (let i = 0; i < MAX_TAIL_PER_BATCH; i++) {
+            batchTail.push(others[(start + i) % others.length]);
+          }
+          scanBatchCursorRef.current = (start + batchTail.length) % others.length;
+        }
+
+        const batchSymbols = [activeSym, ...batchTail];
+        derivWS.ensureCandidateTickSubscriptions(batchSymbols, 4);
+
+        const activeSet = new Set(await derivWS.fetchActiveSymbols().catch(() => []));
         if (cancelled) return;
-        let symCandles =
-          sym === selectedSymbol && candles.length >= 20
-            ? candles
-            : derivWS.getCachedSymbolCandles(sym)?.candles || [];
-        if (symCandles.length < 20 && derivWS.isConnected()) {
-          try {
-            symCandles = await derivWS.fetchCandlesAsync(sym, granularity, 90);
-          } catch {
-            // Leave empty so ASIRE classifies DATA_UNAVAILABLE truthfully
+
+        const staleFetchThresholdMs = Math.max(20_000, gran * 1000);
+        const symbolsNeedingFetch = batchSymbols.filter((sym) => {
+          if (sym === activeSym && candlesRef.current.length >= 20) return false;
+          const cached = derivWS.getCachedSymbolCandles(sym);
+          if (!cached || cached.candles.length < 20) return true;
+          if (cached.granularity !== gran) return true;
+          return Date.now() - cached.updatedAt > staleFetchThresholdMs;
+        });
+
+        const failedSet = new Set<string>();
+        const CONCURRENCY = 3;
+        let nextIdx = 0;
+
+        const worker = async () => {
+          while (!cancelled && nextIdx < symbolsNeedingFetch.length) {
+            const sym = symbolsNeedingFetch[nextIdx++];
+            if (!derivWS.isConnected()) {
+              failedSet.add(sym);
+              continue;
+            }
+            try {
+              await derivWS.fetchCandlesAsync(sym, gran, 90);
+            } catch {
+              failedSet.add(sym);
+            }
+          }
+        };
+
+        if (symbolsNeedingFetch.length > 0) {
+          await Promise.all(
+            Array.from({ length: Math.min(CONCURRENCY, symbolsNeedingFetch.length) }, () => worker())
+          );
+        }
+
+        if (cancelled) return;
+
+        const feeds: Record<string, SymbolFeedInput> = {};
+        const candlesBySymbol: Record<string, Candle[]> = {};
+        let completedSymbols = 0;
+        let staleSymbols = 0;
+        let unavailableSymbols = 0;
+
+        for (const sym of uniqueUniverse) {
+          const isActiveSym = sym === activeSym;
+          const cachedCandles = derivWS.getCachedSymbolCandles(sym);
+          const symCandles =
+            isActiveSym && candlesRef.current.length >= 20
+              ? candlesRef.current
+              : cachedCandles?.candles || [];
+          const cachedTick = derivWS.getCachedSymbolTick(sym);
+          const feedHealth = derivWS.getSymbolFeedHealth(sym);
+
+          const latestCandle = symCandles.length > 0 ? symCandles[symCandles.length - 1] : null;
+          const latestCandleTimestamp = latestCandle ? latestCandle.epoch * 1000 : undefined;
+
+          const activeTickBuf = isActiveSym ? tickBufferRef.current : [];
+          const latestBufTick =
+            activeTickBuf.length > 0 ? activeTickBuf[activeTickBuf.length - 1] : null;
+
+          const brokerTickTimestamp =
+            latestBufTick?.epoch
+              ? latestBufTick.epoch * 1000
+              : cachedTick && !cachedTick.isSyntheticFromCandle
+              ? cachedTick.epoch * 1000
+              : latestCandleTimestamp;
+
+          const localTickReceiptTimestamp =
+            isActiveSym && lastActiveTickReceiptRef.current > 0
+              ? lastActiveTickReceiptRef.current
+              : cachedTick?.receivedAt;
+
+          const dataSourceAvailable =
+            !failedSet.has(sym) &&
+            symCandles.length >= 20 &&
+            (activeSet.size === 0 || activeSet.has(sym));
+
+          if (symCandles.length >= 20 && !failedSet.has(sym)) {
+            completedSymbols++;
+          } else {
+            unavailableSymbols++;
+          }
+
+          candlesBySymbol[sym] = symCandles;
+          feeds[sym] = {
+            symbol: sym,
+            candles: symCandles,
+            brokerTickTimestamp,
+            localTickReceiptTimestamp,
+            latestCandleTimestamp,
+            lastSuccessfulFetchAt: feedHealth?.lastSuccessfulFetchAt ?? cachedCandles?.updatedAt,
+            dataSourceAvailable,
+            granularity: gran,
+            brokerAvailable: activeSet.size > 0 ? activeSet.has(sym) : undefined,
+            connectionHealthy: derivWS.isConnected(),
+          };
+        }
+
+        const { decision, candidates } = symbolIntelligenceEngine.evaluateUniverse({
+          feeds,
+          activeSymbol: activeSym,
+          closedTrades: closedTradesRef.current,
+          openTrades: openTradesRef.current,
+          granularitySec: gran,
+        });
+
+        const eligibleCount = candidates.filter((c) => c.eligible).length;
+        const skippedCount = Math.max(0, uniqueUniverse.length - batchSymbols.length);
+        const failedErrors = Array.from(failedSet).map((s) => `${s}: candle fetch failed`);
+        symbolIntelligenceEngine.updateScanMetrics({
+          totalUniverse: uniqueUniverse.length,
+          batchSize: batchSymbols.length,
+          scannedCount: completedSymbols,
+          eligibleCount,
+          skippedCount,
+          failedCount: failedSet.size,
+          durationMs: Math.max(1, Date.now() - scanStartedAt),
+          batchIndex: scanBatchCursorRef.current,
+          batchCount: scanCycleCountRef.current,
+          completedAt: Date.now(),
+          errors: failedErrors,
+        });
+
+        if (
+          decision.action === 'SWITCH' &&
+          decision.targetSymbol &&
+          autonomyManager.getLifecycle() === 'ACTIVE' &&
+          autonomyManager.getSnapshot().permissions.allowSymbolRotation &&
+          autonomyManager.getExecutionMode() !== 'MANUAL_ONLY'
+        ) {
+          const gen = autonomyManager.getGeneration();
+          const outcome = await symbolIntelligenceEngine.requestAutonomousRotation({
+            source: 'SCANNER',
+            targetSymbol: decision.targetSymbol,
+            reason: decision.reason,
+            requestGeneration: gen,
+            candlesBySymbol,
+            closedTrades: closedTradesRef.current,
+            openTrades: openTradesRef.current,
+            onCommitSymbol: applyASIRECommittedSymbol,
+          });
+          if (!cancelled && outcome.switched) {
+            addLog(`🧠 [ASIRE SCANNER] ${outcome.reason}`, 'success');
+            voice.speak(`ASIRE verified symbol rotation to ${outcome.activeSymbol}`, 'analytical');
           }
         }
-        const cachedTick = derivWS.getCachedSymbolTick(sym);
-        candlesBySymbol[sym] = symCandles;
-        feeds[sym] = {
-          symbol: sym,
-          candles: symCandles,
-          lastTickTimestamp:
-            sym === selectedSymbol
-              ? tickBuffer[tickBuffer.length - 1]?.epoch || cachedTick?.receivedAt
-              : cachedTick?.receivedAt ?? cachedTick?.epoch,
-          granularity,
-          brokerAvailable: activeSet.size > 0 ? activeSet.has(sym) : undefined,
-          connectionHealthy: derivWS.isConnected(),
-        };
-      }
-
-      if (cancelled) return;
-      const { decision } = symbolIntelligenceEngine.evaluateUniverse({
-        feeds,
-        activeSymbol: selectedSymbol,
-        closedTrades,
-        openTrades,
-        granularitySec: granularity,
-      });
-
-      if (
-        decision.action === 'SWITCH' &&
-        decision.targetSymbol &&
-        autonomyManager.getLifecycle() === 'ACTIVE' &&
-        autonomyManager.getSnapshot().permissions.allowSymbolRotation &&
-        autonomyManager.getExecutionMode() !== 'MANUAL_ONLY'
-      ) {
-        const gen = autonomyManager.getGeneration();
-        const outcome = await symbolIntelligenceEngine.requestAutonomousRotation({
-          source: 'SCANNER',
-          targetSymbol: decision.targetSymbol,
-          reason: decision.reason,
-          requestGeneration: gen,
-          candlesBySymbol,
-          closedTrades,
-          openTrades,
-          onCommitSymbol: applyASIRECommittedSymbol,
-        });
-        if (!cancelled && outcome.switched) {
-          addLog(`🧠 [ASIRE SCANNER] ${outcome.reason}`, 'success');
-          voice.speak(`ASIRE verified symbol rotation to ${outcome.activeSymbol}`, 'analytical');
-        }
+      } finally {
+        isScanningRef.current = false;
       }
     };
 
@@ -1873,10 +2365,6 @@ export default function App() {
   }, [
     selectedSymbol,
     granularity,
-    candles,
-    tickBuffer,
-    closedTrades,
-    openTrades,
     botState.allowedRotationSymbols,
     applyASIRECommittedSymbol,
     addLog,
@@ -2233,19 +2721,48 @@ export default function App() {
           };
         }
 
+        const canonicalCid = normalizeContractId(result.tradeRecord.contract_id);
         const enrichedTrade: TradeRecord = {
           ...result.tradeRecord,
           entryPrice: result.tradeRecord.entryPrice || entrySpot,
+          accountId: result.tradeRecord.accountId ?? loginidRef.current ?? undefined,
           ...tslProps,
         };
 
-        if (!openTradesRef.current.some((t) => t.contract_id === enrichedTrade.contract_id || t.id === enrichedTrade.id)) {
+        if (
+          !openTradesRef.current.some((t) =>
+            contractIdsMatch(t.contract_id ?? t.id, canonicalCid ?? enrichedTrade.id)
+          )
+        ) {
           openTradesRef.current = [enrichedTrade, ...openTradesRef.current];
           setOpenTrades((prev) =>
-            prev.some((t) => t.contract_id === enrichedTrade.contract_id || t.id === enrichedTrade.id)
+            prev.some((t) => contractIdsMatch(t.contract_id ?? t.id, canonicalCid ?? enrichedTrade.id))
               ? prev
               : [enrichedTrade, ...prev]
           );
+        }
+
+        if (user?.uid) {
+          void firebaseSyncManager
+            .enqueueSync({
+              uid: user.uid,
+              collectionName: 'tradingHistory',
+              docId: getCanonicalTradeKey(enrichedTrade),
+              data: enrichedTrade,
+              version: 1,
+              updatedAt: Date.now(),
+              flushImmediately: false,
+            })
+            .catch(() => {});
+        }
+
+        // Drain buffered fast settlement if `proposal_open_contract` arrived before insertion completed
+        if (canonicalCid && pendingEarlySettlementsRef.current.has(canonicalCid)) {
+          const bufferedPoc = pendingEarlySettlementsRef.current.get(canonicalCid);
+          pendingEarlySettlementsRef.current.delete(canonicalCid);
+          if (bufferedPoc) {
+            handleDerivContractSettled(bufferedPoc);
+          }
         }
 
         const formattedDuration = formatDurationLabel(
@@ -2751,7 +3268,8 @@ export default function App() {
         const evalOut = earlySellingEngine.evaluateContract({
           trade,
           policy: earlyPolicy,
-          currentSpot: currentPrice > 0 ? currentPrice : trade.currentSpot,
+          currentSpot:
+            trade.symbol === selectedSymbol && currentPrice > 0 ? currentPrice : trade.currentSpot,
           candles,
           indicators,
           aiPrediction,
@@ -2788,12 +3306,13 @@ export default function App() {
 
     if (sellTriggers.length > 0) {
       sellTriggers.forEach(({ trade, reason, policyTriggered }) => {
-        if (!trade.contract_id || tslSellRequestedRef.current.has(trade.contract_id) || executionController.isSellPending(trade.contract_id)) {
+        const normCid = normalizeContractId(trade.contract_id);
+        if (!normCid || tslSellRequestedRef.current.has(normCid) || executionController.isSellPending(normCid)) {
           return;
         }
         if (!trade.isValidToSell) return;
 
-        tslSellRequestedRef.current.add(trade.contract_id);
+        tslSellRequestedRef.current.add(normCid);
         void executionController
           .executeSell({
             source: 'EARLY_SELLING',
@@ -2805,12 +3324,12 @@ export default function App() {
           .then((res) => {
             if (res.sold) {
               addLog(
-                `🛡️ [EARLY SELLING • ${policyTriggered || 'POLICY'}] ${reason} — sold #${trade.contract_id} for $${res.soldFor?.toFixed(2)}.`,
+                `🛡️ [EARLY SELLING • ${policyTriggered || 'POLICY'}] ${reason} — sold #${normCid} for $${res.soldFor?.toFixed(2)}.`,
                 'info'
               );
             } else {
-              tslSellRequestedRef.current.delete(trade.contract_id!);
-              addLog(`Early-selling skipped/rejected on #${trade.contract_id}: ${res.reason}`, 'warn');
+              tslSellRequestedRef.current.delete(normCid);
+              addLog(`Early-selling skipped/rejected on #${normCid}: ${res.reason}`, 'warn');
             }
           });
       });
@@ -2914,9 +3433,10 @@ export default function App() {
       addLog('No closed trades in journal to export.', 'info');
       return false;
     }
-    const headers = ['ID', 'Timestamp', 'Symbol', 'Type', 'Stake', 'Profit', 'Result', 'Agent', 'Regime'];
+    const headers = ['ID', 'Contract ID', 'Timestamp', 'Symbol', 'Type', 'Stake', 'Profit', 'Result', 'Agent', 'Regime'];
     const rows = closedTrades.map((t) => [
       t.id,
+      t.contract_id ?? '',
       t.timestamp,
       t.symbol,
       t.decision,
@@ -3053,7 +3573,10 @@ export default function App() {
           earlySellingEngine.evaluateContract({
             trade,
             policy: settings.earlyExit ?? DEFAULT_EARLY_EXIT_POLICY,
-            currentSpot: currentPriceRef.current,
+            currentSpot:
+              trade.symbol === selectedSymbol && currentPriceRef.current > 0
+                ? currentPriceRef.current
+                : trade.currentSpot,
             candles,
             indicators,
             aiPrediction,
@@ -3215,7 +3738,7 @@ export default function App() {
   ]);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-slate-950">
+    <div className="min-h-screen surface-app text-theme-primary flex flex-col font-sans selection:bg-cyan-500 selection:text-slate-950">
       {/* Top Fixed Header Navbar */}
       <Navbar
         balance={balance}
@@ -3242,6 +3765,7 @@ export default function App() {
         onOpenBrainModal={() => setIsBrainModalOpen(true)}
         onOpenAlertsModal={() => setIsAlertsModalOpen(true)}
         activeAlertsCount={alertRules.filter((r) => r.enabled).length}
+        unreadAlertsCount={triggeredAlerts.length}
         onRefreshBalance={handleRefreshBalance}
         isRefreshingBalance={isRefreshingBalance}
         activeTab={activeTab}
@@ -3260,10 +3784,15 @@ export default function App() {
         onOpenFullscreenWorkspace={() => setIsFullscreenWorkspaceOpen(true)}
         onOpenTourModal={() => setIsTourOpen(true)}
         onOpenAuditLogModal={() => setIsAuditLogOpen(true)}
+        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+        onOpenActivityCenter={() => setIsActivityCenterOpen(true)}
+        connectionState={balanceSnapshot.connection_state}
+        balanceFreshness={balanceSnapshot.freshness}
+        latencyMs={derivWS.isConnected() && derivWS.getLastLatency() > 0 ? derivWS.getLastLatency() : null}
       />
 
       {/* Main Body Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-5 lg:p-6 pb-36 sm:pb-32 lg:pb-8 flex flex-col gap-3.5 sm:gap-5">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-5 lg:p-6 pb-[calc(var(--mobile-exec-bar-height,68px)+24px)] lg:pb-8 flex flex-col gap-3.5 sm:gap-5">
         {/* Real-time Ticker & Market Header */}
         <LivePriceHeader
           selectedSymbol={selectedSymbol}
@@ -3274,8 +3803,12 @@ export default function App() {
           currentPrice={currentPrice}
           prevPrice={prevPrice}
           regime={regime}
-          volatility={indicators?.volatility ?? 0.002}
+          volatility={indicators?.volatility ?? null}
+          decimals={decimals}
           onOpenMarketMatrix={() => setActiveTab('markets')}
+          connectionState={balanceSnapshot.connection_state}
+          lastTickAt={lastTickAt}
+          asireEnabled={settings.asire?.enabled ?? settings.ai.autonomousSymbolChange}
         />
 
         {/* Detailed Authentication Visual & Deriv Connection Matrix */}
@@ -3297,8 +3830,8 @@ export default function App() {
 
         {/* Startup Session Recovery Banner (non-intrusive; never auto-starts autonomous trading) */}
         {sessionRecoveryPlan.hasRecoverableSession && !recoveryBannerDismissed && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-900/95 border border-cyan-500/35 rounded-xl text-xs font-mono">
-            <div className="flex items-center gap-2 text-cyan-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 surface-card border border-cyan-500/35 rounded-xl text-xs font-mono">
+            <div className="flex items-center gap-2 text-cyan-300">
               <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
               <span>{sessionRecoveryPlan.summary}</span>
             </div>
@@ -3310,7 +3843,7 @@ export default function App() {
                     setRecoveryBannerDismissed(true);
                     handleRunAutonomously();
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold hover:bg-emerald-500/30 transition-all"
+                  className="min-h-[38px] px-3 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold hover:bg-emerald-500/30 transition-all cursor-pointer"
                 >
                   Resume Autonomy
                 </button>
@@ -3318,8 +3851,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setRecoveryBannerDismissed(true)}
-                className="text-slate-400 hover:text-white p-1"
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center text-theme-muted hover:text-theme-primary rounded-lg cursor-pointer"
                 title="Dismiss recovery notice"
+                aria-label="Dismiss recovery notice"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -3330,45 +3864,44 @@ export default function App() {
         {/* View 1: Main Trading Terminal (Persistently mounted to prevent chart canvas remount flash) */}
         <div className={`flex flex-col gap-4 ${activeTab === 'terminal' ? 'block tab-crossfade-enter' : 'hidden'}`}>
           {/* Blackbox Quick Status Ribbon */}
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-900/90 border border-slate-800 rounded-xl text-xs font-mono shadow-md backdrop-blur-md">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 surface-card border border-theme rounded-xl text-xs font-mono">
             <div className="flex items-center gap-2.5 flex-wrap">
               <button
                 type="button"
                 onClick={() => setActiveTab('blackbox')}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 font-bold transition-all"
+                className="min-h-[34px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-400 border border-cyan-500/35 hover:bg-cyan-500/25 font-bold transition-all cursor-pointer"
               >
-                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-cyan-400 shrink-0" />
                 <span>BLACKBOX HUB</span>
               </button>
-              <span className="text-slate-600 hidden sm:inline">•</span>
-              <span className="text-slate-300 flex items-center gap-1">
-                <span>🔒 Profit Lock:</span>
+              <span className="text-theme-muted hidden sm:inline">·</span>
+              <span className="text-theme-secondary flex items-center gap-1 tabular-nums">
+                <span>Profit Lock:</span>
                 <span className="text-amber-400 font-bold">
                   {trailingStopConfig.profitLockEnabled ? `ON (${trailingStopConfig.profitLockThresholdPercent ?? 50}%)` : 'OFF'}
                 </span>
               </span>
-              <span className="text-slate-600 hidden sm:inline">•</span>
-              <span className="text-slate-300 flex items-center gap-1">
-                <span>Martingale ($1 Anchor):</span>
-                <span className="text-cyan-300 font-bold">
-                  ${martingaleState.currentStake.toFixed(2)} (Step {martingaleState.currentStep}/3)
+              <span className="text-theme-muted hidden sm:inline">·</span>
+              <span className="text-theme-secondary flex items-center gap-1 tabular-nums">
+                <span>Martingale ({formatMoney(martingaleState.baseStake, currency)}):</span>
+                <span className="text-cyan-400 font-bold">
+                  {formatMoney(martingaleState.currentStake, currency)} (Step {martingaleState.currentStep}/3)
                 </span>
               </span>
-              <span className="text-slate-600 hidden sm:inline">•</span>
-              <span className="text-slate-300 flex items-center gap-1">
-                <span>Win Filter Gate:</span>
+              <span className="text-theme-muted hidden sm:inline">·</span>
+              <span className="text-theme-secondary flex items-center gap-1 tabular-nums">
+                <span>Win Gate:</span>
                 <span className={`font-bold ${highestWinGate?.passed ? 'text-emerald-400' : 'text-amber-400'}`}>
                   {highestWinGate?.passed ? `PASSED (${highestWinGate.winProbabilityScore}%)` : 'SELECTIVE'}
                 </span>
               </span>
-              <span className="text-slate-600 hidden sm:inline">•</span>
-              <span className="text-slate-300 flex items-center gap-1.5" title="Web Worker background computation latency">
+              <span className="text-theme-muted hidden sm:inline">·</span>
+              <span className="text-theme-secondary flex items-center gap-1.5 tabular-nums" title="Web Worker background computation latency">
                 <span className={`w-1.5 h-1.5 rounded-full ${workerStats.isWorkerActive ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                <span className="text-slate-400">Worker:</span>
+                <span className="text-theme-muted">Worker:</span>
                 <span className="text-emerald-400 font-bold">{workerStats.calculationTimeMs.toFixed(1)}ms</span>
               </span>
             </div>
-
           </div>
 
           <TerminalView
@@ -3451,6 +3984,7 @@ export default function App() {
               regime={regime}
               symbol={selectedSymbol}
               candlesCount={candles.length}
+              decimals={decimals}
               onOpenGoogleDocsModal={() => setIsGoogleDocsModalOpen(true)}
             />
             <BotAutoTrader
@@ -3471,6 +4005,7 @@ export default function App() {
               marketStability={marketStability}
               asireSnapshot={asireSnapshot}
               onClearQuarantine={(sym) => symbolIntelligenceEngine.clearQuarantine(sym)}
+              currency={currency}
             />
           </div>
         )}
@@ -3486,9 +4021,11 @@ export default function App() {
                 indicators={indicators}
                 botEnabled={botState.enabled}
                 pnl={closedTrades.reduce((acc, t) => acc + (t.profit || 0), 0)}
-                winRate={coreRiskMetrics.winRate}
-                maxDrawdown={coreRiskMetrics.maxDrawdownPercent}
-                profitFactor={coreRiskMetrics.profitFactor}
+                currency={currency}
+                decimals={decimals}
+                winRate={closedTrades.length > 0 ? coreRiskMetrics.winRate : null}
+                maxDrawdown={closedTrades.length > 0 ? coreRiskMetrics.maxDrawdownPercent : null}
+                profitFactor={closedTrades.length > 0 ? coreRiskMetrics.profitFactor : null}
                 currentStake={coreRiskMetrics.recommendedKellyStake ?? stake}
                 balance={balance}
                 onExpandFullscreen={() => setIsFullscreenWorkspaceOpen(true)}
@@ -3573,6 +4110,9 @@ export default function App() {
                   }
                 }}
                 balance={balance}
+                currency={currency}
+                decimals={decimals}
+                latencyMs={derivWS.isConnected() && derivWS.getLastLatency() > 0 ? derivWS.getLastLatency() : null}
                 onSelectSymbol={(sym) => {
                   handleManualSymbolSelect(sym);
                 }}
@@ -3740,7 +4280,11 @@ export default function App() {
 
       {/* Floating Triggered Alert Toast Notification */}
       {activeToastAlert && (
-        <div className="fixed bottom-6 right-6 z-50 animate-bounceIn flex items-start gap-3 p-4 bg-slate-900 border border-amber-500/60 rounded-2xl shadow-2xl backdrop-blur-md max-w-md">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-[calc(var(--mobile-exec-bar-height,68px)+16px)] lg:bottom-6 right-3 sm:right-6 z-50 flex items-start gap-3 p-3.5 sm:p-4 surface-card border border-amber-500/60 rounded-2xl shadow-2xl max-w-md"
+        >
           <div
             className={`p-2 rounded-xl shrink-0 ${
               activeToastAlert.severity === 'critical'
@@ -3750,18 +4294,20 @@ export default function App() {
                 : 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40'
             }`}
           >
-            <Bell className="w-5 h-5 animate-pulse" />
+            <Bell className="w-5 h-5" />
           </div>
-          <div className="flex-1 flex flex-col gap-0.5 font-mono">
+          <div className="flex-1 flex flex-col gap-0.5 font-mono min-w-0">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-xs text-slate-100">{activeToastAlert.title}</span>
-              <span className="text-[10px] text-amber-400 font-semibold">TRIGGERED</span>
+              <span className="font-bold text-xs text-theme-primary truncate">{activeToastAlert.title}</span>
+              <span className="text-[10px] text-amber-400 font-semibold shrink-0">TRIGGERED</span>
             </div>
-            <p className="text-xs text-slate-300 font-sans">{activeToastAlert.message}</p>
+            <p className="text-xs text-theme-secondary font-sans">{activeToastAlert.message}</p>
           </div>
           <button
+            type="button"
             onClick={() => setActiveToastAlert(null)}
-            className="text-slate-400 hover:text-white p-1"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center text-theme-muted hover:text-theme-primary rounded-lg cursor-pointer shrink-0"
+            aria-label="Dismiss alert"
           >
             <X className="w-4 h-4" />
           </button>
@@ -3832,7 +4378,11 @@ export default function App() {
         closedTrades={closedTrades}
         currency={currency}
         initialCategory={settingsCategory}
-        onClearHistory={() => setClosedTrades([])}
+        onClearHistory={() => {
+          localContractHistoryStore.clear(historyScope);
+          closedTradesRef.current = [];
+          setClosedTrades([]);
+        }}
         indicators={indicators}
         currentPrice={currentPrice}
         regime={regime}
@@ -3919,9 +4469,10 @@ export default function App() {
             addLog('No closed trades in journal to export.', 'info');
             return;
           }
-          const headers = ['ID', 'Timestamp', 'Symbol', 'Type', 'Stake', 'Profit', 'Result', 'Agent', 'Regime'];
+          const headers = ['ID', 'Contract ID', 'Timestamp', 'Symbol', 'Type', 'Stake', 'Profit', 'Result', 'Agent', 'Regime'];
           const rows = closedTrades.map((t) => [
             t.id,
+            t.contract_id ?? '',
             t.timestamp,
             t.symbol,
             t.decision,
@@ -3969,6 +4520,38 @@ export default function App() {
       <AuditLogModal
         isOpen={isAuditLogOpen}
         onClose={() => setIsAuditLogOpen(false)}
+      />
+
+      {/* Command Palette (Cmd/Ctrl + K) */}
+      <CommandPaletteModal
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        activeTab={activeTab}
+        onTabChange={(tab) => setActiveTab(tab)}
+        selectedSymbol={selectedSymbol}
+        onSymbolChange={(sym) => handleManualSymbolSelect(sym)}
+        onOpenSettings={(cat) => {
+          setSettingsCategory(cat || 'overview');
+          setIsSettingsDrawerOpen(true);
+        }}
+        onOpenActivityCenter={() => setIsActivityCenterOpen(true)}
+        onOpenAlerts={() => setIsAlertsModalOpen(true)}
+        onOpenFullscreen={() => setIsFullscreenWorkspaceOpen(true)}
+        onRefreshMarket={() => {
+          derivWS.fetchCandles(selectedSymbol, granularity, 120);
+          triggerAIScan();
+        }}
+      />
+
+      {/* Unified Activity & Alert Feed Modal */}
+      <ActivityCenterModal
+        isOpen={isActivityCenterOpen}
+        onClose={() => setIsActivityCenterOpen(false)}
+        botLogs={botLogs}
+        onClearBotLogs={() => setBotLogs([])}
+        triggeredAlerts={triggeredAlerts}
+        onClearAlerts={handleClearAlertHistory}
+        onOpenAlertRules={() => setIsAlertsModalOpen(true)}
       />
     </div>
   );

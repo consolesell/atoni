@@ -1,7 +1,9 @@
 import {
   ACDEResult,
+  ASIREScanMetrics,
   ASIRESensitivity,
   ASIRESnapshot,
+  ASIRETelemetry,
   Candle,
   CorrelationResult,
   DerivDurationUnitCode,
@@ -15,22 +17,29 @@ import {
   SymbolMarketSnapshot,
   SymbolQuarantineState,
   SymbolRankingBreakdown,
+  SymbolRejectionCode,
   Tick,
   TradeRecord,
   ASIREPolicyConfig,
 } from '../types/trading';
-import { IndicatorSettings } from '../types/settings';
-import { DEFAULT_ASIRE_POLICY } from '../types/settings';
+import { IndicatorSettings, DEFAULT_ASIRE_POLICY } from '../types/settings';
 import { acde, toDerivDurationUnit } from './adaptiveDurationEngine';
 import { auditLogger } from './auditLogger';
 import { autonomyManager, AutonomyManager, AutonomyRuntimeSnapshot } from './autonomyManager';
 import { configurationManager, ConfigurationManager } from './configurationManager';
+import {
+  isOpenTrade,
+  isTerminalTrade,
+  isWinningTrade,
+  normalizeContractId,
+} from './contractLifecycle';
 import { runAlgorithmicDecisionEngine, DEFAULT_AGENTS } from './decisionEngine';
 import { getSymbolDetails } from './derivSymbols';
-import { derivWS, DerivWebSocketClient } from './derivWS';
+import { derivWS } from './derivWS';
 import { analyzeAllIndicators } from './indicators';
 import { memoryManager, MemoryManager } from './memoryManager';
 import { sanitizeForPersistence } from './securitySanitizer';
+import { sessionManager } from './sessionManager';
 import { analyzeMarketStability } from './strategicFiltering';
 
 const LEARNING_STORAGE_KEY = 'sbatomic_asire_learning_v1';
@@ -42,7 +51,14 @@ export interface SymbolFeedInput {
   candles: Candle[];
   ticks?: Tick[];
   lastTickTimestamp?: number;
+  brokerTickTimestamp?: number;
+  localTickReceiptTimestamp?: number;
+  latestCandleTimestamp?: number;
+  candleComplete?: boolean;
+  lastSuccessfulFetchAt?: number;
+  dataSourceAvailable?: boolean;
   granularity?: number;
+  strategyVersion?: string;
   brokerAvailable?: boolean;
   contractsSupported?: boolean;
   spreadQuality?: number | null;
@@ -64,6 +80,7 @@ export interface RotationBrokerVerifier {
   }) => Promise<{
     eligible: boolean;
     reasons: string[];
+    rejectionCodes?: string[];
     brokerAvailable: boolean;
     contractsSupported: boolean;
     dataFresh: boolean;
@@ -73,7 +90,9 @@ export interface RotationBrokerVerifier {
   }>;
   fetchCandlesAsync?: (symbol: string, granularity?: number, count?: number) => Promise<Candle[]>;
   getCachedSymbolCandles?: (symbol: string) => { candles: Candle[]; granularity: number; updatedAt: number } | null;
-  getCachedSymbolTick?: (symbol: string) => { epoch: number; quote: number; receivedAt: number } | null;
+  getCachedSymbolTick?: (
+    symbol: string
+  ) => { epoch: number; quote: number; receivedAt: number; isSyntheticFromCandle?: boolean } | null;
   isConnected?: () => boolean;
   isAuthorized?: () => boolean;
 }
@@ -91,13 +110,15 @@ export interface RequestRotationParams {
   onCommitSymbol?: (
     symbol: string,
     context: {
+      rotationId?: string;
+      sessionId?: string;
       previousSymbol: string;
       decision: RotationDecisionResult;
       acdeResult: ACDEResult | null;
       candles: Candle[];
       source: RotationRequestSource;
     }
-  ) => void | Promise<void>;
+  ) => void | boolean | { ok: boolean; reason?: string } | Promise<void | boolean | { ok: boolean; reason?: string }>;
   now?: number;
 }
 
@@ -107,6 +128,7 @@ export interface RequestRotationOutcome {
   previousSymbol: string;
   activeSymbol: string;
   targetSymbol: string | null;
+  rotationId?: string;
   reason: string;
   blockers: string[];
   rolledBack: boolean;
@@ -308,6 +330,7 @@ export class SymbolIntelligenceEngine {
   private isPurchaseLockedFn: () => boolean;
 
   private activeSymbol = '1HZ10V';
+  private activeRotationId: string | null = null;
   private transitionState: RotationTransitionState = 'IDLE';
   private pendingTargetSymbol: string | null = null;
   private transitionGeneration = 0;
@@ -316,6 +339,13 @@ export class SymbolIntelligenceEngine {
   private lastRotationReason: string | null = null;
   private rotationsThisSession = 0;
   private lastEvaluatedAt = 0;
+  private telemetry: ASIRETelemetry = {
+    rotationAttempts: 0,
+    rotationCommits: 0,
+    rotationFailures: 0,
+    rotationRollbacks: 0,
+  };
+  private lastScanMetrics: ASIREScanMetrics | null = null;
 
   private candidatesBySymbol = new Map<string, SymbolCandidateEvaluation>();
   private lastDecision: RotationDecisionResult | null = null;
@@ -373,6 +403,26 @@ export class SymbolIntelligenceEngine {
 
   public getActiveSymbol(): string {
     return this.activeSymbol;
+  }
+
+  public getActiveRotationContext(): {
+    rotationId: string | null;
+    sessionId: string | null;
+    symbol: string;
+  } {
+    return {
+      rotationId: this.activeRotationId,
+      sessionId: sessionManager.getSessionId() || null,
+      symbol: this.activeSymbol,
+    };
+  }
+
+  public updateScanMetrics(metrics: ASIREScanMetrics): void {
+    this.lastScanMetrics = {
+      ...metrics,
+      errors: [...(metrics.errors || [])],
+    };
+    this.notify();
   }
 
   public setActiveSymbol(symbol: string): void {
@@ -504,30 +554,72 @@ export class SymbolIntelligenceEngine {
     const details = getSymbolDetails(input.symbol);
     const candles = Array.isArray(input.candles) ? input.candles : [];
     const latestCandle = candles[candles.length - 1];
-    const tickEpochMs = input.lastTickTimestamp
-      ? input.lastTickTimestamp < 1_000_000_000_000
-        ? input.lastTickTimestamp * 1000
-        : input.lastTickTimestamp
-      : 0;
-    const candleEpochMs = latestCandle?.epoch
-      ? latestCandle.epoch < 1_000_000_000_000
-        ? latestCandle.epoch * 1000
-        : latestCandle.epoch
-      : 0;
+    const normalizeMs = (ts?: number): number => {
+      if (!ts || !Number.isFinite(ts) || ts <= 0) return 0;
+      return ts < 1_000_000_000_000 ? ts * 1000 : ts;
+    };
 
-    const latestTsMs = Math.max(tickEpochMs, candleEpochMs);
-    const dataFreshnessMs = latestTsMs > 0 ? Math.max(0, now - latestTsMs) : Number.MAX_SAFE_INTEGER;
-    const connectionHealthy = input.connectionHealthy ?? (this.broker.isConnected ? this.broker.isConnected() : true);
-    const dataAvailable = candles.length >= 20 && Number.isFinite(latestCandle?.close) && latestCandle.close > 0;
-    const isDataFresh = dataAvailable && latestTsMs > 0 && dataFreshnessMs <= policy.maxDataAgeMs;
+    const brokerTickTimestamp = normalizeMs(input.brokerTickTimestamp ?? input.lastTickTimestamp);
+    const localTickReceiptTimestamp = normalizeMs(input.localTickReceiptTimestamp);
+    const latestCandleTimestamp = normalizeMs(input.latestCandleTimestamp ?? latestCandle?.epoch);
+    const lastSuccessfulFetchAt = normalizeMs(input.lastSuccessfulFetchAt);
+    const granularitySec = options?.granularitySec ?? input.granularity ?? 60;
+    const candleComplete =
+      input.candleComplete ??
+      (latestCandleTimestamp > 0 ? now >= latestCandleTimestamp + granularitySec * 1000 : false);
+
+    // Freshness MUST reflect real broker data age, never a recent local receipt timestamp!
+    const latestBrokerTsMs = Math.max(brokerTickTimestamp, latestCandleTimestamp);
+    const dataFreshnessMs =
+      latestBrokerTsMs > 0 ? Math.max(0, now - latestBrokerTsMs) : Number.MAX_SAFE_INTEGER;
+    const connectionHealthy =
+      input.connectionHealthy ?? (this.broker.isConnected ? this.broker.isConnected() : true);
+    const dataSourceAvailable =
+      input.dataSourceAvailable ?? (input.brokerAvailable !== false && connectionHealthy);
+    const hasValidMarketNumbers =
+      candles.length >= 20 &&
+      Number.isFinite(latestCandle?.close) &&
+      latestCandle.close > 0 &&
+      Number.isFinite(latestCandle?.high) &&
+      Number.isFinite(latestCandle?.low) &&
+      latestCandle.high >= latestCandle.low;
+    const dataAvailable = hasValidMarketNumbers;
+    const isDataFresh =
+      dataAvailable &&
+      dataSourceAvailable &&
+      latestBrokerTsMs > 0 &&
+      dataFreshnessMs <= policy.maxDataAgeMs;
+
+    const snapRejectionCodes: SymbolRejectionCode[] = [];
+    if (!dataSourceAvailable) snapRejectionCodes.push('BROKER_UNAVAILABLE');
+    if (candles.length < 20) snapRejectionCodes.push('INSUFFICIENT_HISTORY');
+    else if (!hasValidMarketNumbers) snapRejectionCodes.push('INVALID_MARKET_DATA');
+    if (brokerTickTimestamp > 0 && now - brokerTickTimestamp > policy.maxDataAgeMs) {
+      snapRejectionCodes.push('STALE_TICK');
+    }
+    if (
+      latestCandleTimestamp > 0 &&
+      now - latestCandleTimestamp > policy.maxDataAgeMs &&
+      !(brokerTickTimestamp > 0 && now - brokerTickTimestamp <= policy.maxDataAgeMs)
+    ) {
+      snapRejectionCodes.push('STALE_CANDLES');
+    }
 
     if (!dataAvailable) {
       return {
         symbol: input.symbol,
         displayName: details.displayName,
-        latestPrice: latestCandle?.close || 0,
-        tickTimestamp: tickEpochMs || candleEpochMs,
-        candleTimestamp: candleEpochMs,
+        latestPrice: Number.isFinite(latestCandle?.close) ? latestCandle.close : 0,
+        tickTimestamp: brokerTickTimestamp || latestCandleTimestamp,
+        candleTimestamp: latestCandleTimestamp,
+        brokerTickTimestamp,
+        localTickReceiptTimestamp,
+        latestCandleTimestamp,
+        candleComplete,
+        lastSuccessfulFetchAt,
+        dataSourceAvailable,
+        rejectionCodes: Array.from(new Set(snapRejectionCodes)),
+        intendedContractType: 'CALL',
         candleCount: candles.length,
         dataFreshnessMs,
         isDataFresh: false,
@@ -669,12 +761,29 @@ export class SymbolIntelligenceEngine {
       });
     }
 
+    const normalizedRecommendedAction: SymbolMarketSnapshot['recommendedAction'] =
+      decision.action === 'STRONG BUY'
+        ? 'BUY'
+        : decision.action === 'STRONG SELL'
+        ? 'SELL'
+        : decision.action;
+    const intendedContractType: 'CALL' | 'PUT' =
+      normalizedRecommendedAction === 'SELL' ? 'PUT' : 'CALL';
+
     return {
       symbol: input.symbol,
       displayName: details.displayName,
       latestPrice,
-      tickTimestamp: tickEpochMs || candleEpochMs,
-      candleTimestamp: candleEpochMs,
+      tickTimestamp: brokerTickTimestamp || latestCandleTimestamp,
+      candleTimestamp: latestCandleTimestamp,
+      brokerTickTimestamp,
+      localTickReceiptTimestamp,
+      latestCandleTimestamp,
+      candleComplete,
+      lastSuccessfulFetchAt,
+      dataSourceAvailable,
+      rejectionCodes: Array.from(new Set(snapRejectionCodes)),
+      intendedContractType,
       candleCount: candles.length,
       dataFreshnessMs,
       isDataFresh,
@@ -697,12 +806,7 @@ export class SymbolIntelligenceEngine {
       directionalConsistency: Number(directionalConsistency.toFixed(3)),
       mtfAgreement: Number(mtfAgreement.toFixed(3)),
       strategyConfidence: clamp01(decision.confidence),
-      recommendedAction:
-        decision.action === 'STRONG BUY'
-          ? 'BUY'
-          : decision.action === 'STRONG SELL'
-          ? 'SELL'
-          : decision.action,
+      recommendedAction: normalizedRecommendedAction,
       spreadQuality: input.spreadQuality ?? null,
       connectionHealthy,
       dataAvailable,
@@ -722,9 +826,16 @@ export class SymbolIntelligenceEngine {
     brokerAvailable?: boolean;
     contractsSupported?: boolean;
     now?: number;
-  }): { status: SymbolEligibilityStatus; eligible: boolean; reasons: string[]; quarantine: SymbolQuarantineState | null } {
+  }): {
+    status: SymbolEligibilityStatus;
+    eligible: boolean;
+    reasons: string[];
+    rejectionCodes: SymbolRejectionCode[];
+    quarantine: SymbolQuarantineState | null;
+  } {
     const now = params.now ?? Date.now();
     const reasons: string[] = [];
+    const rejectionCodes: SymbolRejectionCode[] = [];
 
     // Expire elapsed quarantines cleanly
     const existingQ = this.quarantines.get(params.symbol) || null;
@@ -742,43 +853,110 @@ export class SymbolIntelligenceEngine {
 
     if (!params.allowedSymbols.includes(params.symbol)) {
       reasons.push(`Symbol ${params.symbol} is outside configured allowedSymbols.`);
-      return { status: 'DISALLOWED_UNIVERSE', eligible: false, reasons, quarantine: activeQuarantine };
+      rejectionCodes.push('DISALLOWED_UNIVERSE');
+      return {
+        status: 'DISALLOWED_UNIVERSE',
+        eligible: false,
+        reasons,
+        rejectionCodes,
+        quarantine: activeQuarantine,
+      };
     }
 
     if (activeQuarantine?.quarantined) {
       const remSec = activeQuarantine.recoverAt ? Math.max(1, Math.ceil((activeQuarantine.recoverAt - now) / 1000)) : 0;
       reasons.push(`Symbol ${params.symbol} is quarantined (${activeQuarantine.reason || 'repeated failures'}; ${remSec}s left).`);
-      return { status: 'QUARANTINED', eligible: false, reasons, quarantine: activeQuarantine };
+      rejectionCodes.push('QUARANTINED');
+      return {
+        status: 'QUARANTINED',
+        eligible: false,
+        reasons,
+        rejectionCodes,
+        quarantine: activeQuarantine,
+      };
     }
 
-    if (params.brokerAvailable === false) {
+    if (params.brokerAvailable === false || params.snapshot?.dataSourceAvailable === false) {
       reasons.push(`Broker reported ${params.symbol} unavailable or suspended.`);
-      return { status: 'UNAVAILABLE_BROKER', eligible: false, reasons, quarantine: activeQuarantine };
+      rejectionCodes.push('BROKER_UNAVAILABLE');
+      return {
+        status: 'UNAVAILABLE_BROKER',
+        eligible: false,
+        reasons,
+        rejectionCodes,
+        quarantine: activeQuarantine,
+      };
     }
 
     if (params.contractsSupported === false) {
       reasons.push(`Target contract type is not supported on ${params.symbol}.`);
-      return { status: 'CONTRACT_UNSUPPORTED', eligible: false, reasons, quarantine: activeQuarantine };
+      rejectionCodes.push('CONTRACT_UNSUPPORTED');
+      return {
+        status: 'CONTRACT_UNSUPPORTED',
+        eligible: false,
+        reasons,
+        rejectionCodes,
+        quarantine: activeQuarantine,
+      };
     }
 
     if (!params.snapshot || !params.snapshot.dataAvailable || params.snapshot.candleCount < 20) {
-      reasons.push(`Insufficient market candle stream for ${params.symbol}.`);
-      return { status: 'DATA_UNAVAILABLE', eligible: false, reasons, quarantine: activeQuarantine };
+      const snapCodes = params.snapshot?.rejectionCodes || [];
+      if (snapCodes.includes('INVALID_MARKET_DATA')) {
+        rejectionCodes.push('INVALID_MARKET_DATA');
+        reasons.push(`Invalid market candle values detected for ${params.symbol}.`);
+      } else {
+        rejectionCodes.push('INSUFFICIENT_HISTORY');
+        reasons.push(`Insufficient market candle stream for ${params.symbol}.`);
+      }
+      return {
+        status: 'DATA_UNAVAILABLE',
+        eligible: false,
+        reasons,
+        rejectionCodes,
+        quarantine: activeQuarantine,
+      };
     }
 
-    if (!params.snapshot.connectionHealthy || !params.snapshot.isDataFresh) {
-      reasons.push(
-        !params.snapshot.connectionHealthy
-          ? `WebSocket connection unhealthy for ${params.symbol}.`
-          : `Market data for ${params.symbol} is stale (${Math.round(params.snapshot.dataFreshnessMs / 1000)}s old).`
-      );
-      return { status: 'STALE_DATA', eligible: false, reasons, quarantine: activeQuarantine };
+    if (!params.snapshot.isDataFresh) {
+      for (const c of params.snapshot.rejectionCodes || []) {
+        if (c === 'STALE_TICK' || c === 'STALE_CANDLES' || c === 'BROKER_UNAVAILABLE') {
+          rejectionCodes.push(c);
+        }
+      }
+      if (!rejectionCodes.includes('STALE_TICK') && !rejectionCodes.includes('STALE_CANDLES')) {
+        rejectionCodes.push('STALE_CANDLES');
+      }
+      if (!params.snapshot.connectionHealthy && !rejectionCodes.includes('BROKER_UNAVAILABLE')) {
+        rejectionCodes.push('BROKER_UNAVAILABLE');
+      }
+      reasons.push(`Market data for ${params.symbol} is stale (${Math.round(params.snapshot.dataFreshnessMs / 1000)}s old).`);
+      return {
+        status: 'STALE_DATA',
+        eligible: false,
+        reasons,
+        rejectionCodes: Array.from(new Set(rejectionCodes)),
+        quarantine: activeQuarantine,
+      };
+    }
+
+    if (!params.snapshot.connectionHealthy) {
+      rejectionCodes.push('BROKER_UNAVAILABLE');
+      reasons.push(`WebSocket connection unhealthy for ${params.symbol}.`);
+      return {
+        status: 'UNAVAILABLE_BROKER',
+        eligible: false,
+        reasons,
+        rejectionCodes,
+        quarantine: activeQuarantine,
+      };
     }
 
     return {
       status: 'ELIGIBLE',
       eligible: true,
       reasons: [],
+      rejectionCodes: [],
       quarantine: activeQuarantine,
     };
   }
@@ -792,6 +970,7 @@ export class SymbolIntelligenceEngine {
     snapshot: SymbolMarketSnapshot;
     closedTrades?: TradeRecord[];
     openTrades?: TradeRecord[];
+    strategyVersion?: string;
     policy?: ASIREPolicyConfig;
     now?: number;
   }): { breakdown: SymbolRankingBreakdown; overallScore: number } {
@@ -819,18 +998,54 @@ export class SymbolIntelligenceEngine {
         : snap.strategyConfidence * 0.7 + snap.priceActionQuality * 0.3
     );
 
-    // Chronological out-of-sample expectancy evaluation from settled trades
-    const symbolTrades = (params.closedTrades || [])
-      .filter((t) => t.symbol === params.symbol && t.result && t.result !== 'PENDING')
+    // Chronological, strategy-, direction-, duration-, and regime-scoped expectancy evaluation
+    const activeStrategyVer =
+      params.strategyVersion || this.configManager.getSnapshot().activeStrategyVersion || '';
+    const targetContractDir = snap.intendedContractType || (snap.recommendedAction === 'SELL' ? 'PUT' : 'CALL');
+    const getDurationBucket = (dur?: number, unit?: string): string => {
+      const u = String(unit || 'minutes').toLowerCase();
+      if (u.startsWith('t')) return 'ticks';
+      const val = Number(dur || 0);
+      if (u.startsWith('s')) return val <= 60 ? 'short_sec' : 'short_min';
+      if (u.startsWith('m')) return val <= 3 ? 'short_min' : val <= 15 ? 'med_min' : 'long';
+      return 'long';
+    };
+    const targetDurationBucket = snap.acdeResult
+      ? getDurationBucket(snap.acdeResult.duration, snap.acdeResult.unit)
+      : null;
+
+    const allSymbolTrades = (params.closedTrades || [])
+      .filter((t) => t.symbol === params.symbol && isTerminalTrade(t))
       .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+
+    const scopedTrades = allSymbolTrades.filter((t) => {
+      if (activeStrategyVer && t.strategyVersion && t.strategyVersion !== activeStrategyVer) {
+        return false;
+      }
+      const tradeIsCall = t.decision === 'BUY' || t.decision === 'STRONG BUY' || t.decision === 'CALL';
+      const tradeIsPut = t.decision === 'SELL' || t.decision === 'STRONG SELL' || t.decision === 'PUT';
+      if (targetContractDir === 'CALL' && tradeIsPut) return false;
+      if (targetContractDir === 'PUT' && tradeIsCall) return false;
+      if (targetDurationBucket) {
+        const tb = getDurationBucket(t.requestedDuration ?? t.duration, t.requestedDurationUnit ?? t.durationUnit);
+        if (tb !== targetDurationBucket) return false;
+      }
+      return true;
+    });
+
+    const evalSet = scopedTrades.length >= policy.minHistoricalSamplesForTrust ? scopedTrades : [];
+    const sampleConfidenceWeight =
+      evalSet.length >= policy.minHistoricalSamplesForTrust
+        ? clamp01(evalSet.length / Math.max(policy.minHistoricalSamplesForTrust * 2, 10))
+        : 0;
 
     let historicalExpectancy = 0.5;
     let recentPerformance = 0.5;
 
-    if (symbolTrades.length >= policy.minHistoricalSamplesForTrust) {
-      const splitIdx = Math.max(1, Math.floor(symbolTrades.length * 0.7));
-      const inSample = symbolTrades.slice(0, splitIdx);
-      const outOfSample = symbolTrades.slice(splitIdx);
+    if (evalSet.length >= policy.minHistoricalSamplesForTrust) {
+      const splitIdx = Math.max(1, Math.floor(evalSet.length * 0.7));
+      const inSample = evalSet.slice(0, splitIdx);
+      const outOfSample = evalSet.slice(splitIdx);
 
       const calcExp = (arr: TradeRecord[]) => {
         if (arr.length === 0) return 0;
@@ -841,28 +1056,31 @@ export class SymbolIntelligenceEngine {
 
       const isExp = calcExp(inSample);
       const oosExp = outOfSample.length > 0 ? calcExp(outOfSample) : isExp;
-      // Only trust historical alpha when out-of-sample expectancy aligns cleanly with in-sample sign
       const oosValid = (isExp >= 0 && oosExp >= -0.05) || (isExp < 0 && oosExp < 0);
-      if (oosValid) {
-        historicalExpectancy = clamp01(0.5 + oosExp * 0.5);
-      } else {
-        // In-sample overfit rejected -> dampened toward neutral 0.5
-        historicalExpectancy = clamp01(0.5 + oosExp * 0.2);
-      }
+      const rawExpScore = oosValid ? clamp01(0.5 + oosExp * 0.5) : clamp01(0.5 + oosExp * 0.2);
+      // Confidence-weighted blend toward neutral 0.50
+      historicalExpectancy = clamp01(0.5 * (1 - sampleConfidenceWeight) + rawExpScore * sampleConfidenceWeight);
 
-      const recentSlice = symbolTrades.slice(-Math.min(5, symbolTrades.length));
-      const recentWins = recentSlice.filter((t) => t.result === 'WIN' || (t.profit || 0) > 0).length;
-      recentPerformance = clamp01(recentWins / recentSlice.length);
+      const recentSlice = evalSet.slice(-Math.min(5, evalSet.length));
+      const recentWins = recentSlice.filter((t) => isWinningTrade(t)).length;
+      const rawRecent = recentWins / recentSlice.length;
+      recentPerformance = clamp01(0.5 * (1 - sampleConfidenceWeight) + rawRecent * sampleConfidenceWeight);
     }
 
-    // Also include verified learning outcomes after rotation if out-of-sample threshold met
+    // Also include strategy-scoped verified learning outcomes after rotation if threshold met
     const learnForSym = this.learningRecords.filter(
-      (r) => r.nextSymbol === params.symbol && r.followedByTrade && r.contractOutcome
+      (r) =>
+        r.nextSymbol === params.symbol &&
+        r.followedByTrade &&
+        r.contractOutcome &&
+        (!activeStrategyVer || !r.strategyVersion || r.strategyVersion === activeStrategyVer)
     );
     if (learnForSym.length >= policy.minHistoricalSamplesForTrust) {
       const splitL = Math.floor(learnForSym.length * 0.7);
       const oosLearn = learnForSym.slice(splitL);
-      const oosWins = oosLearn.filter((r) => r.contractOutcome === 'WIN').length;
+      const oosWins = oosLearn.filter((r) =>
+        isWinningTrade({ result: r.contractOutcome || undefined, profit: r.pnl ?? 0 })
+      ).length;
       const oosWinRate = oosLearn.length > 0 ? oosWins / oosLearn.length : 0.5;
       historicalExpectancy = clamp01(historicalExpectancy * 0.7 + oosWinRate * 0.3);
     }
@@ -875,13 +1093,12 @@ export class SymbolIntelligenceEngine {
 
     // Risk exposure & open-position correlation guard
     const openOnSymbol = (params.openTrades || []).filter(
-      (t) => t.symbol === params.symbol && t.result === 'PENDING'
+      (t) => t.symbol === params.symbol && isOpenTrade(t)
     ).length;
     let riskExposure = clamp01(1 - openOnSymbol * 0.28);
     if (snap.correlationWithActive?.status === 'HIGH' && params.symbol !== this.activeSymbol) {
-      // Discourage rotating into a symbol already >0.70 correlated with current open exposure on active symbol
       const openActive = (params.openTrades || []).some(
-        (t) => t.symbol === this.activeSymbol && t.result === 'PENDING'
+        (t) => t.symbol === this.activeSymbol && isOpenTrade(t)
       );
       if (openActive) {
         riskExposure = clamp01(riskExposure - 0.25);
@@ -945,7 +1162,7 @@ export class SymbolIntelligenceEngine {
         regimeCompatibility: Number(regimeCompatibility.toFixed(3)),
         durationCompatibility: Number(durationCompatibility.toFixed(3)),
         evidenceScore: Number(evidenceScore.toFixed(3)),
-        historicalSamples: symbolTrades.length,
+        historicalSamples: evalSet.length,
       },
       overallScore,
     };
@@ -1011,6 +1228,7 @@ export class SymbolIntelligenceEngine {
         snapshot: snap,
         closedTrades: params.closedTrades ?? feed.closedTrades,
         openTrades: params.openTrades ?? feed.openTrades,
+        strategyVersion: feed.strategyVersion || this.configManager.getSnapshot().activeStrategyVersion,
         policy,
         now,
       });
@@ -1020,6 +1238,7 @@ export class SymbolIntelligenceEngine {
         eligibilityStatus: elig.status,
         eligible: elig.eligible,
         rejectionReasons: elig.reasons,
+        rejectionCodes: elig.rejectionCodes,
         ranking: breakdown,
         overallScore: elig.eligible ? overallScore : Math.min(overallScore, 35),
         recommendedAction: snap.recommendedAction,
@@ -1621,18 +1840,31 @@ export class SymbolIntelligenceEngine {
       };
     }
 
-    // 3. Enter Safe Two-Phase Transition: PENDING_VERIFICATION
+    // 3. Enter Safe Two-Phase Transactional Transition: PENDING_VERIFICATION
+    this.telemetry.rotationAttempts += 1;
     const captureAutonomyGen = autoSnap.generation;
     const captureTransGen = ++this.transitionGeneration;
     this.transitionState = 'PENDING_VERIFICATION';
     this.pendingTargetSymbol = targetSymbol;
     this.notify();
 
+    // Determine intended direction & ACDE duration for broker contract verification
+    const existingCandidate = this.candidatesBySymbol.get(targetSymbol);
+    const intendedContractType: 'CALL' | 'PUT' =
+      existingCandidate?.snapshot?.intendedContractType ??
+      (existingCandidate?.recommendedAction === 'SELL' ? 'PUT' : 'CALL');
+    const intendedDurVal = existingCandidate?.acdeDuration?.value;
+    const intendedDurUnit = existingCandidate?.acdeDuration?.unit
+      ? toDerivDurationUnit(existingCandidate.acdeDuration.unit)
+      : undefined;
+
     try {
       // Phase A: Broker eligibility verification (active_symbols, contracts_for, fresh candles, optional proposal)
       const brokerCheck = await this.broker.verifySymbolEligibility({
         symbol: targetSymbol,
-        contractType: 'CALL',
+        contractType: intendedContractType,
+        duration: intendedDurVal,
+        durationUnit: intendedDurUnit,
         maxDataAgeMs: policy.maxDataAgeMs,
         verifyProposalQuote: params.verifyProposalQuote,
       });
@@ -1645,7 +1877,8 @@ export class SymbolIntelligenceEngine {
         this.autonomy.getExecutionMode() === 'MANUAL_ONLY' ||
         !this.autonomy.getSnapshot().permissions.allowSymbolRotation
       ) {
-        this.transitionState = 'ROLLED_BACK';
+        this.telemetry.rotationFailures += 1;
+        this.telemetry.rotationRollbacks += 1;
         this.pendingTargetSymbol = null;
         this.transitionState = 'IDLE';
         this.notify();
@@ -1663,10 +1896,10 @@ export class SymbolIntelligenceEngine {
 
       if (!brokerCheck.eligible) {
         const failReason = brokerCheck.reasons.join(' | ') || `Broker verification failed for ${targetSymbol}.`;
+        this.telemetry.rotationFailures += 1;
+        this.telemetry.rotationRollbacks += 1;
         this.recordSymbolFailure(targetSymbol, failReason, Date.now());
-        this.transitionState = 'ROLLED_BACK';
         this.pendingTargetSymbol = null;
-        this.notify();
         this.transitionState = 'IDLE';
         this.notify();
         auditLogger.record({
@@ -1701,6 +1934,8 @@ export class SymbolIntelligenceEngine {
         !this.autonomy.isGenerationCurrent(captureAutonomyGen) ||
         this.autonomy.getLifecycle() !== 'ACTIVE'
       ) {
+        this.telemetry.rotationFailures += 1;
+        this.telemetry.rotationRollbacks += 1;
         this.transitionState = 'IDLE';
         this.pendingTargetSymbol = null;
         this.notify();
@@ -1718,6 +1953,8 @@ export class SymbolIntelligenceEngine {
 
       if (!targetCandles || targetCandles.length < 20) {
         const failReason = `Insufficient verified candles (${targetCandles?.length || 0}/20) on ${targetSymbol} after switch check.`;
+        this.telemetry.rotationFailures += 1;
+        this.telemetry.rotationRollbacks += 1;
         this.recordSymbolFailure(targetSymbol, failReason, Date.now());
         this.transitionState = 'IDLE';
         this.pendingTargetSymbol = null;
@@ -1740,11 +1977,18 @@ export class SymbolIntelligenceEngine {
         [];
 
       const cachedTick = this.broker.getCachedSymbolTick ? this.broker.getCachedSymbolTick(targetSymbol) : null;
+      const liveBrokerTickTs =
+        cachedTick && !cachedTick.isSyntheticFromCandle ? cachedTick.epoch : undefined;
+      const activeStrategyVer = this.configManager.getSnapshot().activeStrategyVersion;
+
       const targetSnap = this.buildMarketSnapshot(
         {
           symbol: targetSymbol,
           candles: targetCandles,
-          lastTickTimestamp: cachedTick?.receivedAt ?? cachedTick?.epoch,
+          brokerTickTimestamp: liveBrokerTickTs,
+          localTickReceiptTimestamp: cachedTick?.receivedAt,
+          latestCandleTimestamp: targetCandles[targetCandles.length - 1]?.epoch,
+          strategyVersion: activeStrategyVer,
           brokerAvailable: brokerCheck.brokerAvailable,
           contractsSupported: brokerCheck.contractsSupported,
           connectionHealthy: this.broker.isConnected ? this.broker.isConnected() : true,
@@ -1758,10 +2002,12 @@ export class SymbolIntelligenceEngine {
         }
       );
 
-      // Recompute ACDE strictly on the new target symbol's volatility & regime
+      // Recompute ACDE strictly on the new target symbol's volatility, direction & regime
       const recomputedAcde = targetSnap.acdeResult;
-      if (!targetSnap.isDataFresh || (recomputedAcde && recomputedAcde.action === 'HOLD' && targetCandles.length < 20)) {
-        const failReason = `Target ${targetSymbol} failed fresh snapshot/ACDE verification (${recomputedAcde?.holdReason || 'stale data'}).`;
+      if (!targetSnap.isDataFresh || !recomputedAcde || recomputedAcde.action === 'HOLD') {
+        const failReason = `Target ${targetSymbol} failed fresh snapshot/ACDE verification (${recomputedAcde?.holdReason || 'stale market data'}).`;
+        this.telemetry.rotationFailures += 1;
+        this.telemetry.rotationRollbacks += 1;
         this.recordSymbolFailure(targetSymbol, failReason, Date.now());
         this.transitionState = 'IDLE';
         this.pendingTargetSymbol = null;
@@ -1784,10 +2030,15 @@ export class SymbolIntelligenceEngine {
         snapshot: targetSnap,
         closedTrades: params.closedTrades,
         openTrades: params.openTrades,
+        strategyVersion: activeStrategyVer,
         policy,
         now: Date.now(),
       });
       const prevScore = this.candidatesBySymbol.get(prevSymbol)?.overallScore ?? 50;
+      const commitTs = Date.now();
+      const rotationId = `rot_${commitTs}_${Math.random().toString(36).slice(2, 7)}`;
+      const currentSessionId = sessionManager.getSessionId();
+
       const finalDecision: RotationDecisionResult = {
         action: 'SWITCH',
         currentSymbol: prevSymbol,
@@ -1803,29 +2054,25 @@ export class SymbolIntelligenceEngine {
         reason: params.reason || `Verified ASIRE switch to ${targetSymbol} (score ${targetRank.overallScore.toFixed(1)}).`,
         blockers: [],
         correlation: targetSnap.correlationWithActive ?? null,
-        evaluatedAt: Date.now(),
+        evaluatedAt: commitTs,
       };
 
-      // Commit the symbol transition atomically
-      this.activeSymbol = targetSymbol;
-      this.lastRotationAt = Date.now();
-      this.lastRotationReason = finalDecision.reason;
-      this.rotationsThisSession += 1;
-      this.lastDecision = finalDecision;
-      this.confirmationStreak = { symbol: '', count: 0 };
-      this.transitionState = 'IDLE';
-      this.pendingTargetSymbol = null;
+      // Snapshot pre-commit state for transactional rollback if onCommitSymbol fails
+      const rollbackSnapshot = {
+        activeSymbol: this.activeSymbol,
+        activeRotationId: this.activeRotationId,
+        lastRotationAt: this.lastRotationAt,
+        lastRotationReason: this.lastRotationReason,
+        rotationsThisSession: this.rotationsThisSession,
+        lastDecision: this.lastDecision,
+        confirmationStreak: { ...this.confirmationStreak },
+      };
 
-      // Clear any soft pre-quarantine failure count on successful verified switch
-      const q = this.quarantines.get(targetSymbol);
-      if (q && !q.quarantined && q.failureCount > 0) {
-        this.quarantines.delete(targetSymbol);
-      }
-
-      // Record learning entry for post-trade evaluation
       const learnEntry: RotationLearningRecord = {
-        id: `rot_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        timestamp: this.lastRotationAt,
+        id: rotationId,
+        rotationId,
+        sessionId: currentSessionId,
+        timestamp: commitTs,
         source: params.source,
         previousSymbol: prevSymbol,
         nextSymbol: targetSymbol,
@@ -1834,27 +2081,79 @@ export class SymbolIntelligenceEngine {
         scoreDelta: finalDecision.scoreDelta,
         reason: finalDecision.reason,
         regime: targetSnap.marketRegime.type,
-        strategyVersion: this.configManager.getSnapshot().activeStrategyVersion,
+        strategyVersion: activeStrategyVer,
         durationRecommendation: recomputedAcde?.recommendation ?? null,
         confidence: Math.round(targetSnap.strategyConfidence * 100),
         followedByTrade: false,
         correlationAtSwitch: targetSnap.correlationWithActive ?? null,
       };
-      this.learningRecords.unshift(learnEntry);
-      if (this.learningRecords.length > MAX_LEARNING_RECORDS) {
-        this.learningRecords = this.learningRecords.slice(0, MAX_LEARNING_RECORDS);
-      }
-      this.persistState();
 
       if (params.onCommitSymbol) {
-        await params.onCommitSymbol(targetSymbol, {
+        const commitResult = await params.onCommitSymbol(targetSymbol, {
+          rotationId,
+          sessionId: currentSessionId,
           previousSymbol: prevSymbol,
           decision: finalDecision,
           acdeResult: recomputedAcde ?? null,
           candles: targetCandles,
           source: params.source,
         });
+        if (
+          commitResult === false ||
+          (commitResult && typeof commitResult === 'object' && commitResult.ok === false)
+        ) {
+          const rejectMsg =
+            commitResult && typeof commitResult === 'object' && commitResult.reason
+              ? commitResult.reason
+              : `Downstream commit hook rejected switch to ${targetSymbol}.`;
+          this.activeSymbol = rollbackSnapshot.activeSymbol;
+          this.activeRotationId = rollbackSnapshot.activeRotationId;
+          this.lastRotationAt = rollbackSnapshot.lastRotationAt;
+          this.lastRotationReason = rollbackSnapshot.lastRotationReason;
+          this.rotationsThisSession = rollbackSnapshot.rotationsThisSession;
+          this.lastDecision = rollbackSnapshot.lastDecision;
+          this.confirmationStreak = rollbackSnapshot.confirmationStreak;
+          this.telemetry.rotationFailures += 1;
+          this.telemetry.rotationRollbacks += 1;
+          this.recordSymbolFailure(targetSymbol, rejectMsg, Date.now());
+          this.transitionState = 'IDLE';
+          this.pendingTargetSymbol = null;
+          this.notify();
+          return {
+            switched: false,
+            action: 'HOLD',
+            previousSymbol: prevSymbol,
+            activeSymbol: prevSymbol,
+            targetSymbol,
+            reason: `${rejectMsg} Rolled back cleanly to ${prevSymbol}.`,
+            blockers: ['COMMIT_HOOK_REJECTED'],
+            rolledBack: true,
+          };
+        }
       }
+
+      // Commit state atomically ONLY after commit hook succeeds
+      this.activeSymbol = targetSymbol;
+      this.activeRotationId = rotationId;
+      this.lastRotationAt = commitTs;
+      this.lastRotationReason = finalDecision.reason;
+      this.rotationsThisSession += 1;
+      this.lastDecision = finalDecision;
+      this.confirmationStreak = { symbol: '', count: 0 };
+      this.transitionState = 'IDLE';
+      this.pendingTargetSymbol = null;
+      this.telemetry.rotationCommits += 1;
+
+      const q = this.quarantines.get(targetSymbol);
+      if (q && !q.quarantined && q.failureCount > 0) {
+        this.quarantines.delete(targetSymbol);
+      }
+
+      this.learningRecords.unshift(learnEntry);
+      if (this.learningRecords.length > MAX_LEARNING_RECORDS) {
+        this.learningRecords = this.learningRecords.slice(0, MAX_LEARNING_RECORDS);
+      }
+      this.persistState();
 
       auditLogger.record({
         type: 'SYMBOL_ROTATION',
@@ -1867,7 +2166,7 @@ export class SymbolIntelligenceEngine {
       this.memory.upsert({
         category: 'OPERATIONAL',
         trustSource: 'VERIFIED_FACT',
-        key: `asire_rotation_${this.lastRotationAt}`,
+        key: `asire_rotation_${rotationId}`,
         title: `ASIRE Switch: ${prevSymbol} → ${targetSymbol}`,
         summary: `${finalDecision.reason}. Recomputed ACDE=${recomputedAcde?.duration ?? '?'}${recomputedAcde?.unit ?? ''}.`,
         symbol: targetSymbol,
@@ -1881,6 +2180,7 @@ export class SymbolIntelligenceEngine {
         previousSymbol: prevSymbol,
         activeSymbol: targetSymbol,
         targetSymbol,
+        rotationId,
         reason: finalDecision.reason,
         blockers: [],
         rolledBack: false,
@@ -1889,6 +2189,9 @@ export class SymbolIntelligenceEngine {
       };
     } catch (err: any) {
       const msg = String(err?.message || err || 'Rotation verification exception');
+      this.activeSymbol = prevSymbol;
+      this.telemetry.rotationFailures += 1;
+      this.telemetry.rotationRollbacks += 1;
       this.recordSymbolFailure(targetSymbol, msg, Date.now());
       this.transitionState = 'IDLE';
       this.pendingTargetSymbol = null;
@@ -1907,27 +2210,53 @@ export class SymbolIntelligenceEngine {
   }
 
   /**
-   * Links settled trade outcomes back to the most recent unlinked rotation to that symbol,
-   * enabling out-of-sample learning verification without touching risk caps or allowedSymbols.
+   * Links settled trade outcomes back strictly to the matching rotation record (`rotationId`,
+   * `sessionId`, `strategyVersion`, `symbol`) and deduplicates by confirmed `contract_id`.
    */
   public recordTradeSettlement(trade: TradeRecord): void {
-    if (!trade || trade.result === 'PENDING') return;
-    const tradeTs = Date.parse(trade.timestamp || '');
-    const targetRec = this.learningRecords.find(
+    if (!trade || !isTerminalTrade(trade)) return;
+    const contractId = normalizeContractId(trade.contract_id);
+    // Deduplicate against already attributed confirmed contracts/trades
+    const alreadyAttributed = this.learningRecords.some(
       (r) =>
-        r.nextSymbol === trade.symbol &&
-        !r.followedByTrade &&
-        (!Number.isFinite(tradeTs) || tradeTs >= r.timestamp - 5000)
+        r.followedByTrade &&
+        ((contractId && normalizeContractId(r.contractId) === contractId) ||
+          (r.tradeId && r.tradeId === trade.id))
     );
+    if (alreadyAttributed) return;
+
+    const tradeTs = Date.parse(trade.timestamp || '');
+    let targetRec: RotationLearningRecord | undefined;
+
+    if (trade.rotationId) {
+      targetRec = this.learningRecords.find(
+        (r) =>
+          (r.rotationId === trade.rotationId || r.id === trade.rotationId) &&
+          r.nextSymbol === trade.symbol &&
+          !r.followedByTrade &&
+          (!r.sessionId || !trade.sessionId || r.sessionId === trade.sessionId)
+      );
+    } else {
+      targetRec = this.learningRecords.find(
+        (r) =>
+          r.nextSymbol === trade.symbol &&
+          !r.followedByTrade &&
+          (!r.strategyVersion || !trade.strategyVersion || r.strategyVersion === trade.strategyVersion) &&
+          (!r.sessionId || !trade.sessionId || r.sessionId === trade.sessionId) &&
+          (!Number.isFinite(tradeTs) || tradeTs >= r.timestamp - 5000)
+      );
+    }
+
     if (!targetRec) return;
 
     const outcome: RotationLearningRecord['contractOutcome'] = trade.earlyExited
       ? 'SOLD'
-      : trade.result === 'WIN'
+      : isWinningTrade(trade)
       ? 'WIN'
       : 'LOSS';
     targetRec.followedByTrade = true;
     targetRec.tradeId = trade.id;
+    targetRec.contractId = contractId ?? trade.contract_id;
     targetRec.contractOutcome = outcome;
     targetRec.actualHoldingMs = trade.actualHoldingMs;
     targetRec.pnl = trade.profit;
@@ -1959,7 +2288,9 @@ export class SymbolIntelligenceEngine {
     });
 
     const followed = this.learningRecords.filter((r) => r.followedByTrade);
-    const wins = followed.filter((r) => r.contractOutcome === 'WIN' || (r.pnl ?? 0) > 0).length;
+    const wins = followed.filter((r) =>
+      isWinningTrade({ result: r.contractOutcome || undefined, profit: r.pnl ?? 0 })
+    ).length;
     const netPnL = followed.reduce((s, r) => s + (r.pnl ?? 0), 0);
 
     return {
@@ -1967,6 +2298,7 @@ export class SymbolIntelligenceEngine {
       transitionState: this.transitionState,
       pendingTargetSymbol: this.pendingTargetSymbol,
       activeSymbol: this.activeSymbol,
+      activeRotationId: this.activeRotationId,
       lastDecision: this.lastDecision,
       candidates,
       quarantinedSymbols: quarantinedObj,
@@ -1976,6 +2308,8 @@ export class SymbolIntelligenceEngine {
       lastRotationReason: this.lastRotationReason,
       lastEvaluatedAt: this.lastEvaluatedAt,
       policy,
+      telemetry: { ...this.telemetry },
+      lastScanMetrics: this.lastScanMetrics ? { ...this.lastScanMetrics } : null,
       learningSummary: {
         totalRotations: this.learningRecords.length,
         followedTrades: followed.length,

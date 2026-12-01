@@ -5,14 +5,6 @@ import {
   Send,
   Bot,
   User,
-  TrendingUp,
-  TrendingDown,
-  ShieldAlert,
-  BarChart2,
-  FileText,
-  Sliders,
-  RefreshCw,
-  Zap,
   Mic,
   MicOff,
   Cpu,
@@ -32,9 +24,12 @@ import { voiceInput } from '../lib/voiceInputEngine';
 import { getAIRequestHeaders } from '../lib/aiClientConfig';
 import { consumeSSEStream } from '../lib/sseParser';
 import { aiActionRegistry } from '../lib/aiActionRegistry';
+import { isSettledClosedResult, isWinningTrade } from '../lib/contractLifecycle';
 import { memoryManager } from '../lib/memoryManager';
 import { strategyEvolutionManager } from '../lib/strategyEvolutionManager';
 import { autonomyManager } from '../lib/autonomyManager';
+import { formatMoney, formatSignedMoney } from '../lib/currency';
+import { triggerHaptic } from '../lib/haptics';
 
 interface SystemCopilotBottomSheetProps {
   symbol: string;
@@ -51,7 +46,7 @@ interface SystemCopilotBottomSheetProps {
   botState: BotState;
   isLiveMode: boolean;
   currency?: string;
-  latencyMs?: number;
+  latencyMs?: number | null;
 }
 
 interface ChatMessage {
@@ -86,7 +81,7 @@ export const SystemCopilotBottomSheet: React.FC<SystemCopilotBottomSheetProps> =
   botState,
   isLiveMode,
   currency = 'USD',
-  latencyMs = 45,
+  latencyMs = null,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [input, setInput] = useState('');
@@ -97,20 +92,21 @@ export const SystemCopilotBottomSheet: React.FC<SystemCopilotBottomSheetProps> =
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  const totalPnL = closedTrades.reduce((acc, t) => acc + (t.profit || 0), 0);
-  const winCount = closedTrades.filter((t) => t.result === 'WIN').length;
-  const winRate = closedTrades.length > 0 ? (winCount / closedTrades.length) * 100 : 66.7;
+  const settledClosed = closedTrades.filter((t) => isSettledClosedResult(t.result));
+  const totalPnL = settledClosed.reduce((acc, t) => acc + (t.profit || 0), 0);
+  const winCount = settledClosed.filter((t) => isWinningTrade(t)).length;
+  const winRate = settledClosed.length > 0 ? (winCount / settledClosed.length) * 100 : null;
 
-  const [messages, setMessages] = useState<ChatMessage[]>([
+  const [messages, setMessages] = useState<ChatMessage[]>(() => [
     {
       id: 'init',
       role: 'assistant',
-      content: `### ⚡ SBAgent Quant Copilot
+      content: `### SBAgent Quant Copilot
 
-Terminal Synchronized on **${symbol}** (Spot: **${currentPrice}**).
-- **RSI (14)**: **${indicators?.rsiNow ? indicators.rsiNow.toFixed(1) : '50.0'}**
+Terminal synchronized on **${symbol}**${currentPrice > 0 ? ` (Spot: **${currentPrice}**)` : ''}.
+- **RSI (14)**: **${indicators?.rsiNow != null ? indicators.rsiNow.toFixed(1) : 'Pending'}**
 - **Regime**: **${regime?.type || regime?.state || 'NORMAL'}**
-- **Dynamic Stake**: **$${stake.toFixed(2)}** | **Session P&L**: **$${totalPnL.toFixed(2)}**
+- **Stake**: **${formatMoney(stake, currency)}** · **Session P&L**: **${settledClosed.length > 0 ? formatSignedMoney(totalPnL, currency) : 'No closed trades'}**
 
 How can I assist your execution or risk audit?`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -118,10 +114,10 @@ How can I assist your execution or risk audit?`,
   ]);
 
   const quickActions = [
-    { label: '📊 Analyze Market', prompt: 'Analyze current market structure, volatility, and key dynamic levels for this symbol.' },
-    { label: '🧠 Explain Signal', prompt: 'Explain the current composite indicator consensus and latest AI confidence score.' },
-    { label: '🛡️ Risk Check', prompt: 'Perform a comprehensive risk audit of my current session P&L, stake sizing, and stop loss rules.' },
-    { label: '💥 Prompt Stress Test', prompt: 'Execute a portfolio stress test simulating a 3-trade losing streak under current volatility and evaluate Kelly Criterion defense.' },
+    { label: 'Analyze Market', prompt: 'Analyze current market structure, volatility, and key dynamic levels for this symbol.' },
+    { label: 'Explain Signal', prompt: 'Explain the current composite indicator consensus and latest AI confidence score.' },
+    { label: 'Risk Check', prompt: 'Perform a comprehensive risk audit of my current session P&L, stake sizing, and stop loss rules.' },
+    { label: 'Stress Test', prompt: 'Execute a portfolio stress test simulating a 3-trade losing streak under current volatility and evaluate Kelly Criterion defense.' },
   ];
 
   const scrollToBottom = () => {
@@ -134,6 +130,18 @@ How can I assist your execution or risk audit?`,
     }
   }, [isOpen, messages, isLoading, activeActivities]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen]);
+
   // Voice Input Setup
   useEffect(() => {
     const unsubVoice = voiceInput.subscribe((listening, transcript, isFinal) => {
@@ -145,7 +153,7 @@ How can I assist your execution or risk audit?`,
     });
 
     const unsubCommand = voiceInput.subscribeCommand((match) => {
-      handleSendMessage(match.mappedPrompt);
+      void handleSendMessage(match.mappedPrompt);
     });
 
     return () => {
@@ -158,6 +166,7 @@ How can I assist your execution or risk audit?`,
     const textToSend = (customPrompt || input).trim();
     if (!textToSend || isLoading) return;
 
+    triggerHaptic('light');
     sound.play('click');
     if (isListening) {
       voiceInput.stop();
@@ -208,6 +217,7 @@ How can I assist your execution or risk audit?`,
       winRate,
       pnl: totalPnL.toFixed(2),
       balance,
+      currency,
       currentStake: stake,
       riskSettings: {
         maxDailyLoss: botState.maxDailyLoss,
@@ -215,13 +225,12 @@ How can I assist your execution or risk audit?`,
       },
       executionMode: isLiveMode ? 'REAL' : 'DEMO',
       botActive: botState.enabled,
-      connectionStatus: 'ONLINE',
-      latencyMs,
+      connectionStatus: typeof navigator !== 'undefined' && navigator.onLine ? 'ONLINE' : 'OFFLINE',
+      latencyMs: typeof latencyMs === 'number' && latencyMs > 0 ? latencyMs : null,
       regime: regime?.type || regime?.state || 'NORMAL_VOLATILITY',
       aiPrediction,
     };
 
-    // Attempt Real Activity Streaming SSE first
     try {
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
@@ -342,9 +351,8 @@ How can I assist your execution or risk audit?`,
           sound.play('toggle');
         }
       });
-    } catch (streamErr: any) {
-      if (streamErr?.name === 'AbortError') return;
-      // Standard fetch fallback
+    } catch (streamErr: unknown) {
+      if (streamErr instanceof Error && streamErr.name === 'AbortError') return;
       try {
         const res = await fetch('/api/ai/chat', {
           method: 'POST',
@@ -368,11 +376,12 @@ How can I assist your execution or risk audit?`,
 
         setMessages((prev) => [...prev, assistantMsg]);
         sound.play('toggle');
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'stream interrupted';
         const errorMsg: ChatMessage = {
           id: `err_${Date.now()}`,
           role: 'assistant',
-          content: `**Connection Error**: Unable to reach SBAgent backend (${err?.message || 'stream interrupted'}). No response was fabricated; check network/server connectivity and retry.`,
+          content: `**Connection Error**: Unable to reach SBAgent backend (${msg}). No response was fabricated; check network/server connectivity and retry.`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         };
         setMessages((prev) => [...prev, errorMsg]);
@@ -385,72 +394,81 @@ How can I assist your execution or risk audit?`,
 
   return (
     <>
-      {/* Persistent Mobile Floating Action Button (FAB) */}
+      {/* Persistent Mobile/Desktop Floating Action Button — positioned cleanly above MobileExecutionBar on <lg */}
       {!isOpen && (
-        <div
-          className="fixed bottom-safe right-4 z-40"
-          style={{
-            bottom: 'calc(18px + env(safe-area-inset-bottom, 0px))',
-          }}
-        >
+        <div className="fixed bottom-[calc(var(--mobile-exec-bar-height,68px)+12px)] lg:bottom-5 right-3 lg:right-5 z-40">
           <button
+            type="button"
             onClick={() => {
+              triggerHaptic('light');
               sound.play('click');
               setIsOpen(true);
             }}
-            className="group relative flex items-center gap-2 px-3.5 py-2.5 bg-gradient-to-r from-cyan-500 via-indigo-600 to-purple-600 text-white font-medium text-xs rounded-full shadow-lg shadow-cyan-500/25 border border-cyan-400/40 hover:scale-105 active:scale-95 transition-all duration-200"
+            aria-label="Open SBAgent AI Copilot"
+            className="group relative min-h-[44px] flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-cyan-500 via-indigo-600 to-purple-600 text-white font-semibold text-xs rounded-full shadow-lg shadow-cyan-500/20 border border-cyan-400/40 active:scale-95 transition-all cursor-pointer"
           >
-            <div className="relative">
-              <Sparkles className="w-4 h-4 text-cyan-200 group-hover:rotate-12 transition-transform duration-300" />
-              <span className="absolute -top-1 -right-1 w-2 h-2 bg-emerald-400 rounded-full animate-ping" />
-              <span className="absolute -top-1 -right-1 w-2 h-2 bg-emerald-400 rounded-full" />
+            <div className="relative shrink-0">
+              <Sparkles className="w-4 h-4 text-cyan-100" />
+              <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-emerald-400 rounded-full border border-slate-900" />
             </div>
-            <span className="font-semibold tracking-wide pr-1">SBAgent AI</span>
+            <span className="tracking-wide pr-0.5 whitespace-nowrap">SBAgent AI</span>
           </button>
         </div>
       )}
 
       {/* Slide-Up Bottom Sheet Modal */}
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end bg-black/60 backdrop-blur-sm animate-fadeIn">
-          {/* Backdrop click to dismiss */}
-          <div className="flex-1" onClick={() => setIsOpen(false)} />
+        <div
+          className="fixed inset-0 z-50 flex flex-col justify-end bg-black/70 backdrop-blur-sm animate-fadeIn"
+          onClick={() => setIsOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="SBAgent Quant Copilot"
+        >
+          <div className="flex-1" />
 
-          <div className="w-full max-w-xl mx-auto bg-slate-900 border-t border-slate-700 rounded-t-3xl shadow-2xl flex flex-col max-h-[85vh] h-[650px] overflow-hidden">
-            {/* Drag Handle & Header */}
-            <div className="px-4 pt-3 pb-2.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="p-1.5 rounded-lg bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
+          <div
+            className="w-full max-w-xl mx-auto surface-card border-t sm:border border-theme rounded-t-3xl sm:rounded-t-2xl shadow-2xl flex flex-col max-h-[88vh] h-[640px] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-4 pt-3 pb-2.5 surface-elevated border-b border-theme flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-lg bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 shrink-0">
                   <Sparkles className="w-4 h-4" />
                 </div>
-                <div>
-                  <h3 className="text-xs font-bold text-white font-mono tracking-wider">
+                <div className="min-w-0">
+                  <h3 className="text-xs font-bold text-theme-primary font-mono tracking-wider truncate">
                     SBAGENT COPILOT
                   </h3>
-                  <p className="text-[10px] text-slate-400 font-mono">
-                    Real-Time Operational Activity & Quant Matrix
+                  <p className="text-[10px] text-theme-muted font-mono truncate">
+                    Operational Activity &amp; Quant Audit · {symbol}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setIsOpen(false)}
-                  className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setIsOpen(false);
+                }}
+                aria-label="Close SBAgent Copilot"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-theme-secondary hover:text-theme-primary rounded-xl surface-muted border border-theme transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
             {/* Quick Action Chips Row */}
-            <div className="px-3 py-2 bg-slate-900/80 border-b border-slate-800/60 overflow-x-auto no-scrollbar flex items-center gap-1.5 shrink-0">
+            <div className="px-3 py-2 surface-muted border-b border-theme overflow-x-auto no-scrollbar flex items-center gap-1.5 shrink-0">
               {quickActions.map((action, idx) => (
                 <button
                   key={idx}
+                  type="button"
                   onClick={() => handleSendMessage(action.prompt)}
                   disabled={isLoading}
-                  className="px-2.5 py-1 rounded-full bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/60 text-[11px] font-sans font-medium whitespace-nowrap active:scale-95 transition-all disabled:opacity-50"
+                  className="min-h-[36px] px-3 py-1 rounded-lg surface-card hover:border-cyan-500/40 text-theme-secondary hover:text-theme-primary border border-theme text-[11px] font-sans font-medium whitespace-nowrap transition-all disabled:opacity-50 cursor-pointer"
                 >
                   {action.label}
                 </button>
@@ -469,8 +487,8 @@ How can I assist your execution or risk audit?`,
                   <div
                     className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
                       msg.role === 'user'
-                        ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                        : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
+                        ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40'
+                        : 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/40'
                     }`}
                   >
                     {msg.role === 'user' ? <User className="w-3.5 h-3.5" /> : <Bot className="w-3.5 h-3.5" />}
@@ -480,7 +498,7 @@ How can I assist your execution or risk audit?`,
                     className={`max-w-[85%] px-3.5 py-2.5 rounded-2xl leading-relaxed ${
                       msg.role === 'user'
                         ? 'bg-cyan-600 text-white rounded-tr-sm shadow-md'
-                        : 'bg-slate-950/80 text-slate-200 border border-slate-800 rounded-tl-sm shadow-sm'
+                        : 'surface-muted text-theme-primary border border-theme rounded-tl-sm'
                     }`}
                   >
                     {msg.role === 'user' ? (
@@ -488,7 +506,7 @@ How can I assist your execution or risk audit?`,
                     ) : (
                       <MarkdownRenderer content={msg.content} />
                     )}
-                    <span className="block text-[9px] text-slate-400/80 mt-1 text-right font-mono">
+                    <span className="block text-[9px] text-theme-muted mt-1 text-right font-mono tabular-nums">
                       {msg.timestamp}
                     </span>
                   </div>
@@ -499,34 +517,32 @@ How can I assist your execution or risk audit?`,
               {isLoading && (
                 <div className="flex flex-col gap-1.5 my-1 ml-9">
                   <div className="flex items-center gap-1.5 text-[10px] font-mono text-cyan-400 uppercase tracking-wider">
-                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
-                    <span>Real Tool Execution Stream</span>
+                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
+                    <span>Tool Execution Stream</span>
                   </div>
 
                   {activeActivities.length === 0 ? (
-                    <div className="p-2.5 bg-slate-950/80 border border-slate-800 rounded-xl text-slate-400 flex items-center gap-2 text-xs">
+                    <div className="p-2.5 surface-muted border border-theme rounded-xl text-theme-secondary flex items-center gap-2 text-xs">
                       <Cpu className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
-                      <span>Ingesting live tick deltas & computing consensus...</span>
+                      <span>Ingesting live market telemetry &amp; computing response...</span>
                     </div>
                   ) : (
                     activeActivities.map((act) => (
                       <div
                         key={act.step}
-                        className="p-2 rounded-lg border border-slate-800 bg-slate-950/90 flex items-start gap-2 text-xs animate-fadeIn"
+                        className="p-2 rounded-lg border border-theme surface-muted flex items-start gap-2 text-xs"
                       >
                         {act.status === 'completed' ? (
-                          <CheckCircle2 className="w-3 h-3 text-emerald-400 mt-0.5" />
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 mt-0.5 shrink-0" />
                         ) : (
-                          <Cpu className="w-3 h-3 text-cyan-400 mt-0.5 animate-spin" />
+                          <Cpu className="w-3.5 h-3.5 text-cyan-400 mt-0.5 animate-spin shrink-0" />
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="font-semibold text-slate-200">{act.label}</span>
-                            <span className="font-mono text-slate-500">{act.timestamp}</span>
+                          <div className="flex items-center justify-between text-[10px] gap-2">
+                            <span className="font-semibold text-theme-primary truncate">{act.label}</span>
+                            <span className="font-mono text-theme-muted shrink-0 tabular-nums">{act.timestamp}</span>
                           </div>
-                          <p className="font-mono text-[9px] text-cyan-300/80 truncate">
-                            {act.detail}
-                          </p>
+                          <p className="font-mono text-[10px] text-cyan-400 truncate">{act.detail}</p>
                         </div>
                       </div>
                     ))
@@ -538,35 +554,44 @@ How can I assist your execution or risk audit?`,
 
             {/* Voice Preview Bar */}
             {isListening && (
-              <div className="px-3 py-1.5 bg-cyan-950/50 border-t border-cyan-500/30 flex items-center justify-between text-cyan-300 text-xs font-mono shrink-0">
-                <div className="flex items-center gap-2">
-                  <Mic className="w-3.5 h-3.5 text-rose-400 animate-bounce" />
-                  <span className="truncate">Listening: "{interimVoiceText || 'Speak command...'}"</span>
+              <div className="px-3 py-2 bg-cyan-500/10 border-t border-cyan-500/30 flex items-center justify-between text-cyan-300 text-xs font-mono shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Mic className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span className="truncate">
+                    Listening: &ldquo;{interimVoiceText || 'Speak command...'}&rdquo;
+                  </span>
                 </div>
-                <button onClick={() => voiceInput.stop()} className="text-[10px] text-rose-400">
+                <button
+                  type="button"
+                  onClick={() => voiceInput.stop()}
+                  className="min-h-[36px] px-2 text-[11px] text-rose-400 font-bold cursor-pointer shrink-0"
+                >
                   Stop
                 </button>
               </div>
             )}
 
             {/* Input Form */}
-            <div className="p-3 bg-slate-950 border-t border-slate-800 shrink-0 pb-safe">
+            <div className="p-3 surface-elevated border-t border-theme shrink-0 pb-safe">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  handleSendMessage();
+                  void handleSendMessage();
                 }}
                 className="flex items-center gap-2"
               >
                 <button
                   type="button"
-                  onClick={() => voiceInput.toggle()}
-                  className={`p-2.5 rounded-xl border transition-colors ${
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    voiceInput.toggle();
+                  }}
+                  aria-label={isListening ? 'Stop voice input' : 'Start voice input'}
+                  className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border transition-colors cursor-pointer shrink-0 ${
                     isListening
-                      ? 'bg-rose-500/20 text-rose-400 border-rose-500/50 animate-pulse'
-                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-cyan-400'
+                      ? 'bg-rose-500/20 text-rose-400 border-rose-500/50'
+                      : 'surface-card text-theme-secondary border-theme hover:text-cyan-400'
                   }`}
-                  title="Voice Command"
                 >
                   {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                 </button>
@@ -576,13 +601,14 @@ How can I assist your execution or risk audit?`,
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   placeholder={`Ask SBAgent about ${symbol}, risks, or signals...`}
-                  className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 font-sans"
+                  className="flex-1 min-h-[44px] surface-card border border-theme rounded-xl px-3.5 py-2.5 text-xs text-theme-primary placeholder:text-theme-muted focus:outline-none focus:border-cyan-500 font-sans"
                 />
 
                 <button
                   type="submit"
                   disabled={isLoading || !input.trim()}
-                  className="p-2.5 bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 disabled:opacity-40 text-white rounded-xl active:scale-95 transition-all shadow-md"
+                  aria-label="Send message"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 disabled:opacity-40 text-white rounded-xl transition-all shadow-md cursor-pointer shrink-0"
                 >
                   <Send className="w-4 h-4" />
                 </button>

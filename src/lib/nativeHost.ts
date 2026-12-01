@@ -8,7 +8,7 @@
  * SECURITY: Never pass credentials, Deriv API tokens, or private user keys over the host bridge.
  */
 
-export type HostHapticStyle = 'light' | 'medium' | 'success' | 'error';
+export type HostHapticStyle = 'light' | 'medium' | 'selection' | 'success' | 'error';
 
 export interface HostDeviceInfo {
   native?: boolean;

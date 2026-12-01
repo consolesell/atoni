@@ -26,8 +26,11 @@ import {
 import { TradeRecord, MarketRegime, ASIRESnapshot, SymbolCandidateEvaluation } from '../types/trading';
 import { DERIV_SYMBOLS } from '../lib/derivSymbols';
 import { formatDurationLabel } from '../lib/adaptiveDurationEngine';
+import { isLosingTrade, isSettledClosedResult, isWinningTrade } from '../lib/contractLifecycle';
 import { sound } from '../lib/soundEngine';
 import { useTheme } from '../context/ThemeContext';
+import { formatMoney, formatSignedMoney } from '../lib/currency';
+import { triggerHaptic } from '../lib/haptics';
 
 export interface SymbolMetric {
   symbol: string;
@@ -114,11 +117,13 @@ export const SymbolPerformanceMatrix: React.FC<SymbolPerformanceMatrixProps> = (
         decimals: 2,
       };
 
-      // Filter trades for this symbol
-      const symTrades = closedTrades.filter((t) => t.symbol === symId);
+      // Filter settled trades for this symbol
+      const symTrades = closedTrades.filter(
+        (t) => t.symbol === symId && isSettledClosedResult(t.result)
+      );
       const totalTrades = symTrades.length;
-      const wins = symTrades.filter((t) => t.result === 'WIN').length;
-      const losses = symTrades.filter((t) => t.result === 'LOSS').length;
+      const wins = symTrades.filter((t) => isWinningTrade(t)).length;
+      const losses = symTrades.filter((t) => isLosingTrade(t)).length;
       const winRate = totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
 
       let netProfit = 0;
@@ -134,15 +139,15 @@ export const SymbolPerformanceMatrix: React.FC<SymbolPerformanceMatrixProps> = (
       const profitFactor =
         grossLosses > 0 ? grossWins / grossLosses : grossWins > 0 ? 9.99 : 0;
 
-      // Recent 5 trade results (from newest to oldest)
+      // Recent 6 trade results (from newest to oldest)
       const recentTrades: ('WIN' | 'LOSS')[] = symTrades
         .slice(0, 6)
-        .map((t) => (t.result === 'WIN' ? 'WIN' : 'LOSS'));
+        .map((t) => (isWinningTrade(t) ? 'WIN' : 'LOSS'));
 
       // Calculate current streak
       let currentWinStreak = 0;
       for (const t of symTrades) {
-        if (t.result === 'WIN') currentWinStreak++;
+        if (isWinningTrade(t)) currentWinStreak++;
         else break;
       }
 
@@ -282,6 +287,7 @@ export const SymbolPerformanceMatrix: React.FC<SymbolPerformanceMatrixProps> = (
   // Handle manual rotation click
   const handleRotate = (sym: string) => {
     if (sym === selectedSymbol) return;
+    triggerHaptic('light');
     onSelectSymbol(sym);
     sound.play('click');
     setRotationNotice(`Rotated active market to ${sym}`);
@@ -385,10 +391,10 @@ export const SymbolPerformanceMatrix: React.FC<SymbolPerformanceMatrixProps> = (
           }}
         >
           <div className="flex items-center gap-2">
-            <ArrowRightLeft className="w-4 h-4 animate-spin" />
+            <ArrowRightLeft className="w-4 h-4" />
             <span>{rotationNotice}</span>
           </div>
-          <button onClick={() => setRotationNotice(null)} className="text-[11px] opacity-70 hover:opacity-100">
+          <button type="button" onClick={() => setRotationNotice(null)} className="text-[11px] opacity-70 hover:opacity-100">
             Dismiss
           </button>
         </div>
@@ -406,15 +412,17 @@ export const SymbolPerformanceMatrix: React.FC<SymbolPerformanceMatrixProps> = (
         >
           <div className="flex items-center justify-between text-[10px] font-mono mb-1" style={{ color: theme.textSecondary }}>
             <span>ACTIVE SELECTION</span>
-            <span className="w-2 h-2 rounded-full animate-ping" style={{ backgroundColor: accentColor }} />
+            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: accentColor }} />
           </div>
           <div className="font-mono font-black text-sm sm:text-base truncate" style={{ color: theme.textPrimary }}>
             {selectedSymbol}
           </div>
-          <div className="flex items-center justify-between mt-2 pt-2 border-t text-[11px] font-mono" style={{ borderColor: theme.borderColor }}>
+          <div className="flex items-center justify-between mt-2 pt-2 border-t text-[11px] font-mono tabular-nums" style={{ borderColor: theme.borderColor }}>
             <span style={{ color: theme.textMuted }}>Current Win Rate</span>
             <span className="font-bold" style={{ color: accentColor }}>
-              {summaryStats.currentMetric ? `${summaryStats.currentMetric.winRate.toFixed(1)}%` : '0.0%'}
+              {summaryStats.currentMetric && summaryStats.currentMetric.totalTrades > 0
+                ? `${summaryStats.currentMetric.winRate.toFixed(1)}%`
+                : '--'}
             </span>
           </div>
         </div>
@@ -469,8 +477,8 @@ export const SymbolPerformanceMatrix: React.FC<SymbolPerformanceMatrixProps> = (
               }`}
             >
               {summaryStats.topProfitSymbol
-                ? `${summaryStats.topProfitSymbol.netProfit >= 0 ? '+' : ''}$${summaryStats.topProfitSymbol.netProfit.toFixed(2)}`
-                : '$0.00'}
+                ? formatSignedMoney(summaryStats.topProfitSymbol.netProfit, currency)
+                : formatMoney(0, currency)}
             </span>
           </div>
         </div>
@@ -530,7 +538,7 @@ export const SymbolPerformanceMatrix: React.FC<SymbolPerformanceMatrixProps> = (
               <span
                 className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                   asireSnapshot.transitionState === 'PENDING_VERIFICATION'
-                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse'
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                     : asireSnapshot.lastDecision?.action === 'SWITCH'
                     ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
                     : asireSnapshot.lastDecision?.action === 'BLOCKED'
@@ -762,7 +770,7 @@ export const SymbolPerformanceMatrix: React.FC<SymbolPerformanceMatrixProps> = (
                         }`}
                         style={{ color: item.netProfit === 0 ? theme.textMuted : undefined }}
                       >
-                        {item.netProfit > 0 ? '+' : ''}${item.netProfit.toFixed(2)}
+                        {formatSignedMoney(item.netProfit, currency)}
                       </div>
                       <div className="text-[10px] font-mono" style={{ color: theme.textSecondary }}>
                         PF: {item.profitFactor.toFixed(2)}x
@@ -993,7 +1001,7 @@ export const SymbolPerformanceMatrix: React.FC<SymbolPerformanceMatrixProps> = (
                       }`}
                       style={{ color: item.netProfit === 0 ? theme.textMuted : undefined }}
                     >
-                      {item.netProfit > 0 ? '+' : ''}${item.netProfit.toFixed(2)}
+                      {formatSignedMoney(item.netProfit, currency)}
                     </td>
                     <td className="p-3 text-right" style={{ color: theme.textSecondary }}>
                       {item.profitFactor.toFixed(2)}x

@@ -23,6 +23,8 @@ import {
   DEFAULT_DERIV_REDIRECT_URL,
 } from '../lib/derivWS';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
+import { formatMoney } from '../lib/currency';
 import { DerivLinkedAccount } from '../types/trading';
 
 interface AuthModalProps {
@@ -172,6 +174,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     window.addEventListener('message', handleOAuthMessage);
     return () => window.removeEventListener('message', handleOAuthMessage);
   }, [isOpen, appIdInput, redirectUrlInput, signInWithDerivOAuth, onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -370,19 +383,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-lg bg-slate-900 border border-slate-800 shadow-2xl rounded-2xl p-6 text-slate-100 overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="auth-modal-title"
+    >
+      <div className="relative w-full max-w-lg max-h-[92vh] overflow-y-auto surface-card border border-theme shadow-2xl rounded-2xl p-5 sm:p-6 text-theme-primary">
         {/* Close Button */}
         <button
-          onClick={onClose}
-          className="absolute top-4 right-4 p-1.5 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition-colors z-10"
+          type="button"
+          onClick={() => {
+            triggerHaptic('light');
+            onClose();
+          }}
+          aria-label="Close authentication modal"
+          className="absolute top-3 right-3 min-w-[44px] min-h-[44px] flex items-center justify-center text-theme-secondary hover:text-theme-primary hover:bg-slate-800/60 rounded-lg transition-colors z-10"
         >
           <X className="w-5 h-5" />
         </button>
 
         {/* Modal Header */}
-        <div className="flex items-center gap-3 mb-5">
-          <div className="p-2.5 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-400 flex items-center justify-center">
+        <div className="flex items-center gap-3 mb-5 pr-10">
+          <div className="p-2.5 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-400 flex items-center justify-center shrink-0">
             {/* Deriv Logo Glyph */}
             <svg className="w-6 h-6" viewBox="0 0 24 24" fill="currentColor">
               <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z" fillOpacity="0" />
@@ -391,49 +417,53 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
             </svg>
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-xl font-bold text-slate-100">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 id="auth-modal-title" className="text-lg sm:text-xl font-bold text-theme-primary">
                 {activeTab === 'deriv_oauth' ? 'Deriv Authentication' : 'Cloud Terminal Account'}
               </h2>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/30">
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/30">
                 OAuth 2.0
               </span>
             </div>
-            <p className="text-xs text-slate-400">
-              Securely authenticate your Deriv real & demo accounts without leaving the app
+            <p className="text-xs text-theme-secondary">
+              Securely authenticate your Deriv real &amp; demo accounts without leaving the app
             </p>
           </div>
         </div>
 
         {/* Tab Switcher */}
-        <div className="flex items-center p-1 bg-slate-950/70 rounded-xl border border-slate-800 mb-5 text-xs font-semibold">
+        <div className="flex items-center p-1 surface-muted rounded-xl border border-theme mb-5 text-xs font-semibold">
           <button
+            type="button"
             onClick={() => {
+              triggerHaptic('light');
               setActiveTab('deriv_oauth');
               setError(null);
             }}
-            className={`flex-1 py-2 rounded-lg flex items-center justify-center gap-2 transition-all ${
+            className={`flex-1 min-h-[44px] py-2 rounded-lg flex items-center justify-center gap-2 transition-all ${
               activeTab === 'deriv_oauth'
                 ? 'bg-rose-500 text-white shadow-md shadow-rose-950/50'
-                : 'text-slate-400 hover:text-slate-200'
+                : 'text-theme-secondary hover:text-theme-primary'
             }`}
           >
             <ShieldCheck className="w-4 h-4" />
             <span>Deriv OAuth 2.0 (Official)</span>
           </button>
           <button
+            type="button"
             onClick={() => {
+              triggerHaptic('light');
               setActiveTab('cloud_email');
               setError(null);
             }}
-            className={`flex-1 py-2 rounded-lg flex items-center justify-center gap-2 transition-all ${
+            className={`flex-1 min-h-[44px] py-2 rounded-lg flex items-center justify-center gap-2 transition-all ${
               activeTab === 'cloud_email'
-                ? 'bg-slate-800 text-slate-100 shadow-md'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'surface-elevated text-theme-primary shadow-md'
+                : 'text-theme-secondary hover:text-theme-primary'
             }`}
           >
             <Mail className="w-4 h-4" />
-            <span>Google & Email</span>
+            <span>Google &amp; Email</span>
           </button>
         </div>
 
@@ -471,19 +501,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
                         {currentDiagnostics.authDetails.is_virtual ? 'DEMO' : 'REAL'}
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-400 font-mono">
-                      Balance: ${Number(currentDiagnostics.authDetails.balance || 0).toFixed(2)}{' '}
+                    <div className="text-[11px] text-theme-secondary font-mono tabular-nums">
+                      Balance: {formatMoney(Number(currentDiagnostics.authDetails.balance || 0), currentDiagnostics.authDetails.currency || 'USD')}{' '}
                       {currentDiagnostics.authDetails.currency || 'USD'}
                     </div>
                   </div>
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => {
+                    triggerHaptic('medium');
                     derivWS.logout();
                     sound.play('toggle');
                   }}
-                  className="px-2.5 py-1 text-xs bg-slate-800 hover:bg-rose-950/60 text-slate-300 hover:text-rose-300 border border-slate-700 hover:border-rose-500/40 rounded-lg transition-colors"
+                  className="min-h-[36px] px-2.5 py-1 text-xs surface-elevated hover:bg-rose-950/60 text-theme-primary hover:text-rose-300 border border-theme hover:border-rose-500/40 rounded-lg transition-colors"
                 >
                   Disconnect
                 </button>
@@ -492,10 +524,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
 
             {/* Waiting for OAuth Popup State */}
             {isOAuthWaiting ? (
-              <div className="p-5 bg-slate-950/90 border border-rose-500/40 rounded-xl text-center space-y-3.5 shadow-xl animate-in fade-in">
+              <div className="p-5 surface-muted border border-rose-500/40 rounded-xl text-center space-y-3.5 shadow-xl animate-in fade-in">
                 <div className="relative inline-flex items-center justify-center">
                   <span className="w-10 h-10 rounded-full border-2 border-rose-500 border-t-transparent animate-spin inline-block"></span>
-                  <div className="absolute w-4 h-4 rounded-full bg-rose-500 animate-pulse"></div>
+                  <div className="absolute w-3.5 h-3.5 rounded-full bg-rose-500"></div>
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-100">
@@ -827,27 +859,35 @@ export const AccountModeSwitcher: React.FC = () => {
   const isReal = userProfile?.accountMode === 'REAL';
 
   return (
-    <div className="flex items-center gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800">
+    <div className="flex items-center gap-1 surface-muted p-1 rounded-xl border border-theme">
       <button
-        onClick={() => updateAccountMode('DEMO')}
-        className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 ${
+        type="button"
+        onClick={() => {
+          triggerHaptic('light');
+          updateAccountMode('DEMO');
+        }}
+        className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 ${
           !isReal
             ? 'bg-amber-500/20 border border-amber-500/40 text-amber-300 shadow-sm'
-            : 'text-slate-400 hover:text-slate-200'
+            : 'text-theme-secondary hover:text-theme-primary'
         }`}
       >
         <span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
         DEMO
       </button>
       <button
-        onClick={() => updateAccountMode('REAL')}
-        className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 ${
+        type="button"
+        onClick={() => {
+          triggerHaptic('medium');
+          updateAccountMode('REAL');
+        }}
+        className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 ${
           isReal
             ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 shadow-sm'
-            : 'text-slate-400 hover:text-slate-200'
+            : 'text-theme-secondary hover:text-theme-primary'
         }`}
       >
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
         REAL
       </button>
     </div>

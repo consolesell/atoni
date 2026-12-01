@@ -1,15 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Mic,
-  MicOff,
-  Zap,
   TrendingUp,
   TrendingDown,
   Clock,
   DollarSign,
   Bot,
   Crosshair,
-  RotateCcw,
   CheckCircle2,
   X,
   Sparkles,
@@ -21,6 +18,8 @@ import { voiceInput, VoiceTradeCommand } from '../lib/voiceInputEngine';
 import { sound } from '../lib/soundEngine';
 import { AutonomyMode } from '../types/autonomy';
 import { TradeDurationUnit } from '../types/sniper';
+import { formatMoney, getCurrencySymbol } from '../lib/currency';
+import { triggerHaptic } from '../lib/haptics';
 
 interface VoiceCommandHUDProps {
   onExecuteTrade: (direction: 'CALL' | 'PUT') => void;
@@ -45,14 +44,7 @@ interface VoiceCommandHUDProps {
 }
 
 export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
-  const {
-    currentStake,
-    currentDuration,
-    currentDurationUnit,
-    botEnabled,
-    isSniperArmed,
-    currency = 'USD',
-  } = props;
+  const { botEnabled, currency = 'USD' } = props;
 
   const propsRef = useRef(props);
   useEffect(() => {
@@ -74,28 +66,41 @@ export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!textCommand.trim()) return;
+    triggerHaptic('light');
     voiceInput.processSpokenText(textCommand.trim());
     setTextCommand('');
   };
 
   const isSupported = voiceInput.isSupported();
+  const currencySymbol = getCurrencySymbol(currency);
 
   useEffect(() => {
-    // 1. Subscribe to speech recognition status & interim text
-    const unsubVoice = voiceInput.subscribe((listening, transcript, isFinal) => {
+    if (!isExpanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isExpanded]);
+
+  useEffect(() => {
+    const unsubVoice = voiceInput.subscribe((listening, transcript) => {
       setIsListening(listening);
       setInterimText(transcript);
     });
 
-    // 2. Subscribe to parsed trade commands
     const unsubTradeCmd = voiceInput.subscribeTradeCommand((cmd: VoiceTradeCommand) => {
       const p = propsRef.current;
+      const curr = p.currency || 'USD';
       switch (cmd.type) {
         case 'EXECUTE_RISE':
           p.onExecuteTrade('CALL');
           setLastExecutedCommand({
             text: cmd.rawText,
-            action: `Executed RISE trade ($${p.currentStake.toFixed(2)} • ${p.currentDuration} ${p.currentDurationUnit})`,
+            action: `Executed RISE (${formatMoney(p.currentStake, curr)} · ${p.currentDuration} ${p.currentDurationUnit})`,
             timestamp: Date.now(),
           });
           break;
@@ -104,7 +109,7 @@ export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
           p.onExecuteTrade('PUT');
           setLastExecutedCommand({
             text: cmd.rawText,
-            action: `Executed FALL trade ($${p.currentStake.toFixed(2)} • ${p.currentDuration} ${p.currentDurationUnit})`,
+            action: `Executed FALL (${formatMoney(p.currentStake, curr)} · ${p.currentDuration} ${p.currentDurationUnit})`,
             timestamp: Date.now(),
           });
           break;
@@ -125,7 +130,7 @@ export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
             p.onStakeChange(cmd.payload.stake);
             setLastExecutedCommand({
               text: cmd.rawText,
-              action: `Base stake set to $${cmd.payload.stake.toFixed(2)} ${p.currency || 'USD'}`,
+              action: `Base stake set to ${formatMoney(cmd.payload.stake, curr)} ${curr}`,
               timestamp: Date.now(),
             });
           }
@@ -241,7 +246,6 @@ export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
     };
   }, []);
 
-  // Auto-dismiss confirmation toast after 4 seconds
   useEffect(() => {
     if (!lastExecutedCommand) return;
     const timer = setTimeout(() => {
@@ -251,9 +255,13 @@ export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
   }, [lastExecutedCommand]);
 
   const toggleMic = () => {
+    triggerHaptic('selection');
     sound.play('click');
     if (!isSupported) {
-      setErrorNotice('Speech recognition is not supported in this browser. Please use Chrome, Edge, or Safari.');
+      setErrorNotice(
+        'Speech recognition is not supported in this browser. Use text commands below or Chrome/Edge/Safari.'
+      );
+      setIsExpanded(true);
       setTimeout(() => setErrorNotice(null), 5000);
       return;
     }
@@ -261,27 +269,37 @@ export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
   };
 
   const handleSimulateCommand = (text: string) => {
+    triggerHaptic('light');
     sound.play('click');
     voiceInput.processSpokenText(text);
   };
 
   return (
-    <div className="fixed bottom-32 sm:bottom-6 left-3 sm:left-6 z-40 flex flex-col items-start gap-2 max-w-sm pointer-events-none">
+    <div className="fixed bottom-[calc(var(--mobile-exec-bar-height,68px)+12px)] lg:bottom-5 left-3 lg:left-5 z-40 flex flex-col items-start gap-2 max-w-[calc(100vw-24px)] sm:max-w-sm pointer-events-none">
       {/* Toast Notification for Executed Voice Action */}
       {lastExecutedCommand && (
-        <div className="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 bg-slate-900/95 border border-cyan-500/40 rounded-xl shadow-2xl backdrop-blur-md text-xs font-mono text-slate-100 animate-in fade-in slide-in-from-bottom-2 duration-200">
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 surface-card border border-cyan-500/40 rounded-xl shadow-2xl text-xs font-mono text-theme-primary"
+        >
           <div className="w-6 h-6 rounded-full bg-cyan-500/20 text-cyan-400 flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-3.5 h-3.5" />
           </div>
-          <div className="flex flex-col">
-            <span className="font-bold text-cyan-300 flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-cyan-400" /> Voice Command Executed
+          <div className="flex flex-col min-w-0">
+            <span className="font-bold text-cyan-400 flex items-center gap-1">
+              <Sparkles className="w-3 h-3 shrink-0" />
+              <span>Voice Command Executed</span>
             </span>
-            <span className="text-slate-300 text-[11px]">{lastExecutedCommand.action}</span>
+            <span className="text-theme-secondary text-[11px] truncate">
+              {lastExecutedCommand.action}
+            </span>
           </div>
           <button
+            type="button"
             onClick={() => setLastExecutedCommand(null)}
-            className="text-slate-500 hover:text-slate-300 ml-2"
+            aria-label="Dismiss voice notification"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center text-theme-muted hover:text-theme-primary ml-1 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -290,223 +308,230 @@ export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
 
       {/* Error Notice */}
       {errorNotice && (
-        <div className="pointer-events-auto flex items-center gap-2 px-3 py-2 bg-rose-950/90 border border-rose-500/40 rounded-xl shadow-xl text-xs text-rose-300 font-mono backdrop-blur-md animate-in fade-in">
+        <div className="pointer-events-auto flex items-center gap-2 px-3 py-2 bg-rose-500/15 border border-rose-500/40 rounded-xl shadow-xl text-xs text-rose-300 font-mono backdrop-blur-md">
           <span>{errorNotice}</span>
-          <button onClick={() => setErrorNotice(null)} className="text-rose-400 hover:text-rose-200">
-            <X className="w-3 h-3" />
+          <button
+            type="button"
+            onClick={() => setErrorNotice(null)}
+            aria-label="Dismiss voice error"
+            className="min-h-[32px] min-w-[32px] flex items-center justify-center text-rose-300 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* Expanded Voice Command Panel & Quick Triggers */}
+      {/* Expanded Voice Command Panel */}
       {isExpanded && (
-        <div className="pointer-events-auto w-80 bg-slate-950/95 border border-slate-800 rounded-2xl p-4 shadow-2xl backdrop-blur-xl space-y-3 font-mono text-xs animate-in fade-in zoom-in-95 duration-150">
-          <div className="flex items-center justify-between border-b border-slate-800/80 pb-2.5">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded-lg bg-cyan-500/10 text-cyan-400">
+        <div
+          role="dialog"
+          aria-label="Voice Execution HUD"
+          className="pointer-events-auto w-[calc(100vw-24px)] sm:w-80 surface-card border border-theme rounded-2xl p-4 shadow-2xl space-y-3 font-mono text-xs"
+        >
+          <div className="flex items-center justify-between border-b border-theme pb-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="p-1.5 rounded-lg bg-cyan-500/15 text-cyan-400 shrink-0">
                 <Mic className="w-4 h-4" />
               </div>
-              <div>
-                <span className="font-bold text-slate-100 block">Voice Execution HUD</span>
-                <span className="text-[10px] text-slate-400">Hands-Free Trading Control</span>
+              <div className="min-w-0">
+                <span className="font-bold text-theme-primary block truncate">Voice Execution HUD</span>
+                <span className="text-[10px] text-theme-muted block truncate">
+                  Hands-Free Trading Control
+                </span>
               </div>
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 shrink-0">
               <button
+                type="button"
                 onClick={() => setShowCheatSheet(!showCheatSheet)}
-                className={`p-1 rounded text-slate-400 hover:text-cyan-300 transition-colors ${
-                  showCheatSheet ? 'text-cyan-400 bg-cyan-500/10' : ''
+                aria-label="Toggle voice command cheat sheet"
+                className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-theme-muted hover:text-cyan-400 transition-colors cursor-pointer ${
+                  showCheatSheet ? 'text-cyan-400 bg-cyan-500/15' : ''
                 }`}
-                title="Command reference cheat sheet"
               >
-                <HelpCircle className="w-3.5 h-3.5" />
+                <HelpCircle className="w-4 h-4" />
               </button>
               <button
+                type="button"
                 onClick={() => setIsExpanded(false)}
-                className="p-1 text-slate-400 hover:text-slate-200 rounded"
+                aria-label="Collapse Voice HUD"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center text-theme-muted hover:text-theme-primary rounded-lg cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Live Mic Wave & Speech Transcript Stream */}
-          <div className="bg-slate-900/90 p-3 rounded-xl border border-slate-800 space-y-2">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="flex items-center gap-1.5 text-slate-300">
+          {/* Live Mic Stream & Text Command Fallback */}
+          <div className="surface-muted p-3 rounded-xl border border-theme space-y-2.5">
+            <div className="flex items-center justify-between text-[11px] gap-2">
+              <span className="flex items-center gap-1.5 text-theme-secondary min-w-0">
                 <span
-                  className={`w-2 h-2 rounded-full ${
-                    isListening ? 'bg-cyan-400 animate-ping' : 'bg-slate-600'
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isListening ? 'bg-cyan-400' : 'bg-slate-500'
                   }`}
                 />
                 {isListening ? (
-                  <span className="text-cyan-400 font-bold">LISTENING FOR TRADE COMMANDS...</span>
+                  <span className="text-cyan-400 font-bold truncate">LISTENING...</span>
                 ) : (
-                  <span className="text-slate-400">Microphone Inactive</span>
+                  <span className="text-theme-muted truncate">Microphone Inactive</span>
                 )}
               </span>
               <button
+                type="button"
                 onClick={toggleMic}
-                className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
+                className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer shrink-0 ${
                   isListening
-                    ? 'bg-rose-500/10 text-rose-400 border-rose-500/40 hover:bg-rose-500/20'
-                    : 'bg-cyan-500/10 text-cyan-400 border-cyan-500/40 hover:bg-cyan-500/20'
+                    ? 'bg-rose-500/15 text-rose-400 border-rose-500/40'
+                    : 'bg-cyan-500/15 text-cyan-400 border-cyan-500/40'
                 }`}
               >
                 {isListening ? 'Stop' : 'Start Mic'}
               </button>
             </div>
 
-            {/* Audio Waveform visualization */}
-            {isListening && (
-              <div className="flex items-center justify-center gap-1 py-1 h-6">
-                {[0.4, 0.8, 1.2, 0.6, 1.5, 0.9, 1.3, 0.5, 1.1, 0.7].map((height, i) => (
-                  <div
-                    key={i}
-                    className="w-1 bg-gradient-to-t from-cyan-500 to-blue-400 rounded-full animate-pulse"
-                    style={{
-                      height: `${Math.max(4, height * 14)}px`,
-                      animationDuration: `${0.4 + (i % 4) * 0.15}s`,
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-
-            <div className="text-[11px] min-h-[28px] text-slate-200 bg-slate-950/60 p-2 rounded-lg border border-slate-800/80 flex items-center">
+            <div className="text-[11px] min-h-[32px] text-theme-primary surface-card p-2 rounded-lg border border-theme flex items-center">
               {interimText ? (
-                <span className="text-cyan-300 italic">"{interimText}"</span>
+                <span className="text-cyan-400 italic">&ldquo;{interimText}&rdquo;</span>
               ) : isListening ? (
-                <span className="text-slate-500 italic">Say "Open Rise", "Open Fall", or "Set target to 10 minutes"...</span>
+                <span className="text-theme-muted italic">
+                  Say &ldquo;Open Rise&rdquo;, &ldquo;Open Fall&rdquo;, or &ldquo;Target 10 mins&rdquo;
+                </span>
               ) : (
-                <span className="text-slate-500">Tap microphone or say command to trigger actions</span>
+                <span className="text-theme-muted">
+                  Tap mic or type a command below
+                </span>
               )}
             </div>
 
-            {/* Direct Text Command Input (Silent / Fallback Path) */}
-            <form onSubmit={handleTextSubmit} className="flex items-center gap-1.5 pt-1">
+            <form onSubmit={handleTextSubmit} className="flex items-center gap-1.5">
               <input
                 type="text"
                 value={textCommand}
                 onChange={(e) => setTextCommand(e.target.value)}
                 placeholder='Type: "Start bot", "Stake 5", "Open Rise"...'
-                className="flex-1 bg-slate-950 border border-slate-700/80 rounded-xl px-2.5 py-1.5 text-[11px] text-white placeholder-slate-500 font-mono outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition-all"
+                className="flex-1 min-h-[40px] surface-card border border-theme rounded-xl px-2.5 py-1.5 text-[11px] text-theme-primary placeholder:text-theme-muted font-mono outline-none focus:border-cyan-500"
               />
               <button
                 type="submit"
                 disabled={!textCommand.trim()}
-                className="px-2.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] font-mono font-bold transition-all disabled:opacity-40 disabled:pointer-events-none active:scale-95"
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] font-mono font-bold transition-all disabled:opacity-40 cursor-pointer shrink-0"
               >
                 Run
               </button>
             </form>
           </div>
 
-          {/* Quick Voice Simulation Buttons */}
+          {/* Quick Command Triggers */}
           <div className="space-y-1.5">
-            <span className="text-[10px] text-slate-400 font-semibold tracking-wider uppercase block">
-              Quick Voice Commands (Speak or Click)
+            <span className="text-[10px] text-theme-muted font-semibold tracking-wider uppercase block">
+              Quick Commands
             </span>
             <div className="grid grid-cols-2 gap-1.5 text-[10px]">
               <button
                 type="button"
                 onClick={() => handleSimulateCommand('Open Rise')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/50 transition-colors text-left"
+                className="min-h-[38px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 transition-colors text-left cursor-pointer"
               >
                 <TrendingUp className="w-3 h-3 text-emerald-400 shrink-0" />
-                <span className="truncate">"Open Rise"</span>
+                <span className="truncate">&ldquo;Open Rise&rdquo;</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleSimulateCommand('Open Fall')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-300 hover:bg-rose-900/50 transition-colors text-left"
+                className="min-h-[38px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 hover:bg-rose-500/25 transition-colors text-left cursor-pointer"
               >
                 <TrendingDown className="w-3 h-3 text-rose-400 shrink-0" />
-                <span className="truncate">"Open Fall"</span>
+                <span className="truncate">&ldquo;Open Fall&rdquo;</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleSimulateCommand('Set target to 10 minutes')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/60 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors text-left"
+                className="min-h-[38px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg surface-muted border border-theme text-theme-secondary hover:text-cyan-400 transition-colors text-left cursor-pointer"
               >
                 <Clock className="w-3 h-3 text-cyan-400 shrink-0" />
-                <span className="truncate">"Target 10 mins"</span>
+                <span className="truncate">&ldquo;Target 10 mins&rdquo;</span>
               </button>
               <button
                 type="button"
-                onClick={() => handleSimulateCommand('Set stake to 5 dollars')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/60 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors text-left"
+                onClick={() => handleSimulateCommand('Set stake to 5')}
+                className="min-h-[38px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg surface-muted border border-theme text-theme-secondary hover:text-cyan-400 transition-colors text-left cursor-pointer"
               >
                 <DollarSign className="w-3 h-3 text-cyan-400 shrink-0" />
-                <span className="truncate">"Stake $5"</span>
+                <span className="truncate">&ldquo;Stake {currencySymbol}5&rdquo;</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleSimulateCommand(botEnabled ? 'Stop Bot' : 'Start Bot')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/60 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors text-left"
+                className="min-h-[38px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg surface-muted border border-theme text-theme-secondary hover:text-cyan-400 transition-colors text-left cursor-pointer"
               >
                 <Bot className="w-3 h-3 text-cyan-400 shrink-0" />
-                <span className="truncate">"{botEnabled ? 'Stop Bot' : 'Start Bot'}"</span>
+                <span className="truncate">&ldquo;{botEnabled ? 'Stop Bot' : 'Start Bot'}&rdquo;</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleSimulateCommand('Arm Sniper')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/60 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors text-left"
+                className="min-h-[38px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg surface-muted border border-theme text-theme-secondary hover:text-cyan-400 transition-colors text-left cursor-pointer"
               >
                 <Crosshair className="w-3 h-3 text-cyan-400 shrink-0" />
-                <span className="truncate">"Arm Sniper"</span>
+                <span className="truncate">&ldquo;Arm Sniper&rdquo;</span>
               </button>
             </div>
           </div>
 
-          {/* Reference Cheat Sheet Accordion */}
           {showCheatSheet && (
-            <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800 space-y-1.5 text-[10px] text-slate-300">
-              <span className="font-bold text-slate-100 block border-b border-slate-800 pb-1">
-                Supported Voice Grammars:
+            <div className="surface-muted p-2.5 rounded-xl border border-theme space-y-1.5 text-[10px] text-theme-secondary">
+              <span className="font-bold text-theme-primary block border-b border-theme pb-1">
+                Supported Voice Grammars
               </span>
-              <ul className="space-y-1 list-disc pl-3 text-slate-400">
-                <li><strong className="text-emerald-300">"Open Rise"</strong> or <strong className="text-emerald-300">"Buy Rise"</strong> – Executes Call order</li>
-                <li><strong className="text-rose-300">"Open Fall"</strong> or <strong className="text-rose-300">"Buy Fall"</strong> – Executes Put order</li>
-                <li><strong className="text-cyan-300">"Set target to 10 minutes"</strong> – Adjusts contract duration</li>
-                <li><strong className="text-cyan-300">"Set target to 5 ticks"</strong> – Switches to tick expiry</li>
-                <li><strong className="text-amber-300">"Set stake to $5"</strong> – Calibrates position size</li>
-                <li><strong className="text-blue-300">"Start bot" / "Stop bot"</strong> – Toggles automated bot</li>
-                <li><strong className="text-indigo-300">"Arm sniper"</strong> – Arms confluence entry trigger</li>
+              <ul className="space-y-1 list-disc pl-3 text-theme-muted">
+                <li>
+                  <strong className="text-emerald-400">&ldquo;Open Rise&rdquo;</strong> /{' '}
+                  <strong className="text-rose-400">&ldquo;Open Fall&rdquo;</strong> — Place order
+                </li>
+                <li>
+                  <strong className="text-cyan-400">&ldquo;Set target to 10 minutes&rdquo;</strong> /{' '}
+                  <strong className="text-cyan-400">&ldquo;5 ticks&rdquo;</strong> — Expiry
+                </li>
+                <li>
+                  <strong className="text-amber-400">&ldquo;Set stake to 5&rdquo;</strong> — Stake size
+                </li>
+                <li>
+                  <strong className="text-indigo-400">&ldquo;Start bot&rdquo;</strong> /{' '}
+                  <strong className="text-indigo-400">&ldquo;Arm sniper&rdquo;</strong> — Automation
+                </li>
               </ul>
             </div>
           )}
         </div>
       )}
 
-      {/* Main Floating Trigger Pill */}
-      <div className="pointer-events-auto flex items-center gap-1.5 bg-slate-950/90 border border-slate-800 rounded-full p-1 shadow-2xl backdrop-blur-md">
+      {/* Main Floating Pill — compact on narrow <640px viewports so it never collides with SBAgent AI FAB */}
+      <div className="pointer-events-auto flex items-center gap-1 surface-card border border-theme rounded-full p-1 shadow-xl">
         <button
+          type="button"
           onClick={toggleMic}
-          className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-mono font-bold transition-all shadow-md ${
+          className={`min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono font-bold transition-all cursor-pointer ${
             isListening
-              ? 'bg-gradient-to-r from-rose-600 to-red-600 text-white shadow-rose-500/25 animate-pulse'
-              : 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-cyan-500/25'
+              ? 'bg-gradient-to-r from-rose-600 to-red-600 text-white'
+              : 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white'
           }`}
-          title={isListening ? 'Click to stop listening' : 'Voice Command: Say "Open Rise" or "Set target to 10 minutes"'}
+          title={isListening ? 'Stop voice listening' : 'Voice Trading Commands'}
+          aria-label={isListening ? 'Stop voice listening' : 'Activate voice trading commands'}
         >
-          {isListening ? (
-            <>
-              <Mic className="w-3.5 h-3.5 animate-bounce" />
-              <span>LISTENING...</span>
-            </>
-          ) : (
-            <>
-              <Mic className="w-3.5 h-3.5" />
-              <span>VOICE TRADING</span>
-            </>
-          )}
+          <Mic className="w-3.5 h-3.5 shrink-0" />
+          <span className="sm:hidden">{isListening ? 'LIVE' : 'VOICE'}</span>
+          <span className="hidden sm:inline">{isListening ? 'LISTENING...' : 'VOICE TRADING'}</span>
         </button>
 
         <button
-          onClick={() => setIsExpanded(!isExpanded)}
-          className="p-1.5 text-slate-400 hover:text-slate-200 rounded-full hover:bg-slate-900 transition-colors"
-          title={isExpanded ? 'Collapse voice HUD' : 'Expand voice HUD'}
+          type="button"
+          onClick={() => {
+            triggerHaptic('selection');
+            setIsExpanded(!isExpanded);
+          }}
+          aria-label={isExpanded ? 'Collapse voice command panel' : 'Expand voice command panel'}
+          className="min-h-[36px] min-w-[36px] flex items-center justify-center text-theme-secondary hover:text-theme-primary rounded-full transition-colors cursor-pointer"
         >
           {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
         </button>

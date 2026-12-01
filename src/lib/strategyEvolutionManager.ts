@@ -8,6 +8,13 @@ import {
   StrategyVersionRecord,
   TradeRecord,
 } from '../types/trading';
+import {
+  getCanonicalTradeKey,
+  isEarlySoldTrade,
+  isSettledClosedResult,
+  isWinningTrade,
+  normalizeContractId,
+} from './contractLifecycle';
 
 const STORAGE_KEY = 'sbatomic_strategy_evolution_v1';
 
@@ -100,6 +107,7 @@ export class StrategyEvolutionManager {
   private state: PersistedEvolutionState;
   private storage: Pick<Storage, 'getItem' | 'setItem'> | null;
   private listeners: Set<(state: PersistedEvolutionState) => void> = new Set();
+  private recordedContractKeys: Set<string> = new Set();
 
   constructor(storage?: Pick<Storage, 'getItem' | 'setItem'>) {
     this.storage =
@@ -186,8 +194,20 @@ export class StrategyEvolutionManager {
     trade: TradeRecord,
     aiAligned = false
   ): { rollbackTriggered: boolean; rollbackReason?: string } {
-    if (trade.result !== 'WIN' && trade.result !== 'LOSS' && trade.result !== 'SOLD') {
+    if (!isSettledClosedResult(trade.result)) {
       return { rollbackTriggered: false };
+    }
+
+    const contractKey = normalizeContractId(trade.contract_id) ?? getCanonicalTradeKey(trade);
+    if (contractKey && this.recordedContractKeys.has(contractKey)) {
+      return { rollbackTriggered: false };
+    }
+    if (contractKey) {
+      this.recordedContractKeys.add(contractKey);
+      if (this.recordedContractKeys.size > 1000) {
+        const first = this.recordedContractKeys.values().next().value;
+        if (first) this.recordedContractKeys.delete(first);
+      }
     }
 
     const versionKey = trade.strategyVersion || this.state.activeVersion;
@@ -198,7 +218,7 @@ export class StrategyEvolutionManager {
     const m = { ...target.metrics };
     m.tradesCount += 1;
     const profit = Number(trade.profit || 0);
-    const isWin = profit > 0 || trade.result === 'WIN';
+    const isWin = isWinningTrade(trade);
     if (isWin) {
       m.wins += 1;
       m.grossProfit = Number((m.grossProfit + Math.max(0, profit)).toFixed(2));
@@ -206,7 +226,8 @@ export class StrategyEvolutionManager {
       m.losses += 1;
       m.grossLoss = Number((m.grossLoss + Math.abs(Math.min(0, profit))).toFixed(2));
     }
-    if (trade.result === 'SOLD') {
+    const earlyExited = isEarlySoldTrade(trade);
+    if (earlyExited) {
       m.earlyExits += 1;
     }
 
@@ -246,7 +267,6 @@ export class StrategyEvolutionManager {
     const reqDur = Number(trade.requestedDuration ?? trade.duration ?? 0);
     const reqUnit: DurationUnit = (trade.requestedDurationUnit ?? trade.durationUnit ?? 'minutes') as DurationUnit;
     const strategyId = trade.durationRecommendation?.strategyId || trade.agent || 'acde_core';
-    const earlyExited = Boolean(trade.earlyExited || trade.result === 'SOLD');
     const tfSec = trade.chartTimeframeSeconds;
     const durKey = `${symKey}|${versionKey}|${regimeKey}|${trade.decision || 'UNK'}|${reqDur}${reqUnit}|tf:${tfSec ?? 'na'}|early:${earlyExited}`;
 
@@ -364,7 +384,7 @@ export class StrategyEvolutionManager {
     const sourceEntries: DurationOutcomeEntry[] =
       params.closedTrades && params.closedTrades.length > 0
         ? params.closedTrades
-            .filter((t) => t.result === 'WIN' || t.result === 'LOSS' || t.result === 'SOLD')
+            .filter((t) => isSettledClosedResult(t.result))
             .map((t) => ({
               timestampMs: Date.parse(t.timestamp || '') || Date.now(),
               symbol: t.symbol || 'UNKNOWN',
@@ -375,8 +395,8 @@ export class StrategyEvolutionManager {
               duration: Number(t.requestedDuration ?? t.duration ?? 0),
               durationUnit: (t.requestedDurationUnit ?? t.durationUnit ?? 'minutes') as DurationUnit,
               chartTimeframeSeconds: t.chartTimeframeSeconds,
-              earlyExited: Boolean(t.earlyExited || t.result === 'SOLD'),
-              isWin: Number(t.profit || 0) > 0 || t.result === 'WIN',
+              earlyExited: isEarlySoldTrade(t),
+              isWin: isWinningTrade(t),
               profit: Number(t.profit || 0),
               amount: Math.max(0.35, Number(t.amount || 1)),
             }))
@@ -529,12 +549,10 @@ export class StrategyEvolutionManager {
     }
 
     // Evaluate against historical settled trades
-    const settled = params.closedTrades.filter(
-      (t) => t.result === 'WIN' || t.result === 'LOSS' || t.result === 'SOLD'
-    );
+    const settled = params.closedTrades.filter((t) => isSettledClosedResult(t.result));
     const filtered = settled.filter((t) => (t.confidence ?? 0.6) >= p.minConfidence);
-    const wins = filtered.filter((t) => (t.profit || 0) > 0 || t.result === 'WIN');
-    const losses = filtered.filter((t) => !((t.profit || 0) > 0 || t.result === 'WIN'));
+    const wins = filtered.filter((t) => isWinningTrade(t));
+    const losses = filtered.filter((t) => !isWinningTrade(t));
     const grossProfit = wins.reduce((acc, t) => acc + Math.max(0, t.profit || 0), 0);
     const grossLoss = losses.reduce((acc, t) => acc + Math.abs(Math.min(0, t.profit || 0)), 0);
     const pf = grossLoss > 0 ? grossProfit / grossLoss : grossProfit > 0 ? 3.0 : 1.0;
@@ -600,10 +618,8 @@ export class StrategyEvolutionManager {
    */
   public generateBoundedCandidate(closedTrades: TradeRecord[]): StrategyEvolutionProposal {
     const active = this.getActiveVersion();
-    const settled = closedTrades.filter(
-      (t) => t.result === 'WIN' || t.result === 'LOSS' || t.result === 'SOLD'
-    );
-    const losses = settled.filter((t) => (t.profit || 0) <= 0);
+    const settled = closedTrades.filter((t) => isSettledClosedResult(t.result));
+    const losses = settled.filter((t) => !isWinningTrade(t));
     const avgLossConf =
       losses.length > 0
         ? losses.reduce((a, t) => a + (t.confidence || 0.55), 0) / losses.length

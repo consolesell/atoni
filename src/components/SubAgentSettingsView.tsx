@@ -3,21 +3,15 @@ import {
   Bot,
   Save,
   RefreshCw,
-  Sparkles,
   CheckCircle2,
-  AlertTriangle,
-  Code,
   FileText,
-  Zap,
   Shuffle,
   Clock,
-  ShieldCheck,
-  RotateCcw,
-  Sliders,
   ExternalLink,
 } from 'lucide-react';
 import { BotState } from '../types/trading';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
 
 interface SubAgentSettingsViewProps {
   botState: BotState;
@@ -47,8 +41,6 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
   onUpdateBotState,
   selectedSymbol,
   onSymbolChange,
-  isAutonomousRunning,
-  onToggleAutonomous,
   onOpenFullModal,
 }) => {
   const [content, setContent] = useState<string>('');
@@ -61,7 +53,6 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
   const allowedSymbols = botState.allowedRotationSymbols || DEFAULT_ROTATION_SYMBOLS;
   const isAutoRotationEnabled = botState.autonomousSymbolChange ?? true;
 
-  // Fetch live sbagent.md content
   const fetchScript = async () => {
     setLoading(true);
     try {
@@ -78,13 +69,13 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
   };
 
   useEffect(() => {
-    fetchScript();
+    void fetchScript();
   }, []);
 
-  // Save updated sbagent.md
   const handleSave = async () => {
     setSaving(true);
     try {
+      triggerHaptic('light');
       sound.play('click');
       const res = await fetch('/api/subagent/script', {
         method: 'POST',
@@ -93,6 +84,7 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
       });
       const data = await res.json();
       if (data.success) {
+        triggerHaptic('success');
         sound.play('win');
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 3000);
@@ -105,10 +97,10 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
     }
   };
 
-  // Trigger on-demand symbol hunt & auto-rotation
   const handleTriggerAutoRotation = async () => {
     setScanning(true);
     setScanMessage(null);
+    triggerHaptic('light');
     sound.play('click');
     try {
       const res = await fetch('/api/subagent/scan-symbols', {
@@ -128,63 +120,69 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
             lastRotationReason: data.rotationReason,
           });
           sound.play('win');
-          setScanMessage(`Autonomously rotated to ${data.topCandidate}: ${data.rotationReason}`);
+          setScanMessage(`Rotated to ${data.topCandidate}: ${data.rotationReason}`);
         } else {
           setScanMessage(`Current market (${selectedSymbol}) remains optimal. No rotation required.`);
         }
       }
-    } catch (err: any) {
-      setScanMessage(`Scan error: ${err.message}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unknown error';
+      setScanMessage(`Scan error: ${msg}`);
     } finally {
       setScanning(false);
     }
   };
 
-  // Toggle candidate symbol in allowed list
   const toggleSymbol = (sym: string) => {
     let next: string[];
     if (allowedSymbols.includes(sym)) {
-      if (allowedSymbols.length <= 1) return; // Keep at least one
+      if (allowedSymbols.length <= 1) return;
       next = allowedSymbols.filter((s) => s !== sym);
     } else {
       next = [...allowedSymbols, sym];
     }
     onUpdateBotState({ allowedRotationSymbols: next });
+    triggerHaptic('selection');
     sound.play('click');
   };
 
-  // Quick insertion helpers
   const insertRule = (snippet: string) => {
     setContent((prev) => prev + '\n\n' + snippet);
+    triggerHaptic('light');
     sound.play('click');
   };
 
   return (
     <div className="space-y-4 font-sans text-xs">
       {/* Header Banner */}
-      <div className="bg-slate-950/70 p-3.5 rounded-xl border border-cyan-500/20 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-400">
+      <div className="surface-muted p-3.5 rounded-xl border border-cyan-500/30 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="p-2 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 shrink-0">
             <Bot className="w-4 h-4" />
           </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-bold text-sm text-white">sbagent.md Autonomous Engine</span>
-              <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/30">
-                v3.1.0-Kelly
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-bold text-sm text-theme-primary truncate">
+                sbagent.md Autonomous Engine
               </span>
+              <span className="text-[10px] font-mono text-cyan-400 font-bold">v4.1</span>
             </div>
-            <p className="text-[11px] text-slate-400">
-              Live strategy definition, dynamic symbol rotation & creator configuration.
+            <p className="text-[11px] text-theme-muted truncate">
+              Live strategy definition &amp; candidate symbol universe
             </p>
           </div>
         </div>
 
         {onOpenFullModal && (
           <button
-            onClick={onOpenFullModal}
-            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              onOpenFullModal();
+            }}
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center text-theme-muted hover:text-theme-primary rounded-lg surface-card border border-theme cursor-pointer shrink-0"
             title="Open Full SubAgent Studio"
+            aria-label="Open Full SubAgent Studio"
           >
             <ExternalLink className="w-4 h-4" />
           </button>
@@ -192,56 +190,60 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
       </div>
 
       {/* 1. Autonomous Symbol Rotation Controls */}
-      <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Shuffle className="w-4 h-4 text-purple-400" />
-            <div>
-              <span className="font-bold text-slate-200 block text-sm">Autonomous Symbol Change</span>
-              <span className="text-[11px] text-slate-400">
-                Agent autonomously switches market when chop or low-volatility trap is detected
+      <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Shuffle className="w-4 h-4 text-purple-400 shrink-0" />
+            <div className="min-w-0">
+              <span className="font-bold text-theme-primary block text-sm">
+                Autonomous Symbol Change
+              </span>
+              <span className="text-[11px] text-theme-muted">
+                Allows ASIRE to rotate symbols on verified regime/quality edge
               </span>
             </div>
           </div>
           <button
+            type="button"
+            role="switch"
+            aria-checked={isAutoRotationEnabled}
+            aria-label="Autonomous Symbol Change"
             onClick={() => {
+              triggerHaptic('selection');
               onUpdateBotState({ autonomousSymbolChange: !isAutoRotationEnabled });
               sound.play('toggle');
             }}
-            className={`w-11 h-6 rounded-full transition-colors relative ${
-              isAutoRotationEnabled ? 'bg-purple-500' : 'bg-slate-800'
+            className={`w-12 h-7 rounded-full transition-colors relative shrink-0 cursor-pointer ${
+              isAutoRotationEnabled ? 'bg-purple-500' : 'bg-slate-700'
             }`}
           >
             <span
-              className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${
+              className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
                 isAutoRotationEnabled ? 'translate-x-5' : ''
               }`}
             />
           </button>
         </div>
 
-        {/* Scan & Rotate Now Button */}
-        <div className="pt-1 flex items-center gap-2">
-          <button
-            onClick={handleTriggerAutoRotation}
-            disabled={scanning}
-            className="flex-1 py-2 px-3 rounded-lg bg-purple-500/10 hover:bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono font-bold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-            <span>{scanning ? 'Hunting Volatility Edge...' : 'Hunt & Rotate Symbol Now'}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleTriggerAutoRotation}
+          disabled={scanning}
+          className="w-full min-h-[44px] py-2 px-3 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/35 font-mono font-bold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+          <span>{scanning ? 'Scanning Markets...' : 'Scan & Evaluate Rotation Now'}</span>
+        </button>
 
         {scanMessage && (
-          <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono text-cyan-300 animate-fade-in">
+          <div className="p-2.5 rounded-lg surface-card border border-theme text-[11px] font-mono text-cyan-400">
             {scanMessage}
           </div>
         )}
 
-        {/* Rotation Candidate Indices Selector */}
-        <div className="space-y-1.5 pt-1">
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>Allowed Rotation Synthetic Indices ({allowedSymbols.length} active)</span>
+        <div className="space-y-2 pt-1">
+          <div className="flex items-center justify-between text-[11px] text-theme-muted">
+            <span>Allowed Rotation Indices ({allowedSymbols.length} active)</span>
             <span className="font-mono text-cyan-400">Current: {selectedSymbol}</span>
           </div>
 
@@ -252,41 +254,43 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
               return (
                 <button
                   key={sym}
+                  type="button"
                   onClick={() => toggleSymbol(sym)}
-                  className={`px-2 py-1 rounded-md font-mono font-bold text-[11px] transition-all flex items-center gap-1 ${
+                  className={`min-h-[36px] px-2.5 py-1 rounded-lg font-mono font-bold text-[11px] transition-all flex items-center gap-1 border cursor-pointer ${
                     isCurrent
-                      ? 'bg-cyan-500 text-slate-950 ring-1 ring-cyan-300 shadow-sm'
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-400'
                       : active
-                      ? 'bg-slate-800 text-slate-200 border border-slate-700 hover:border-slate-600'
-                      : 'bg-slate-950 text-slate-500 border border-slate-800/80 hover:border-slate-700'
+                      ? 'surface-card text-theme-primary border-theme hover:border-cyan-500/40'
+                      : 'surface-muted text-theme-muted border-theme opacity-60'
                   }`}
                 >
                   <span>{sym}</span>
-                  {isCurrent && <span className="text-[9px]">★</span>}
+                  {isCurrent && <span className="text-[10px]">★</span>}
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* Rotation Cooldown Setting */}
-        <div className="flex items-center justify-between pt-1 border-t border-slate-800/80 text-slate-400 text-[11px]">
+        <div className="flex items-center justify-between pt-2 border-t border-theme text-theme-muted text-[11px] gap-2">
           <div className="flex items-center gap-1">
-            <Clock className="w-3.5 h-3.5 text-slate-500" />
-            <span>Min Rotation Cooldown:</span>
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>Min Cooldown:</span>
           </div>
           <div className="flex items-center gap-1">
             {[30, 60, 120, 300].map((sec) => (
               <button
                 key={sec}
+                type="button"
                 onClick={() => {
                   onUpdateBotState({ rotationCooldownSeconds: sec });
+                  triggerHaptic('selection');
                   sound.play('click');
                 }}
-                className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] ${
+                className={`min-h-[34px] px-2.5 py-1 rounded-lg font-mono font-bold text-[10px] border cursor-pointer ${
                   (botState.rotationCooldownSeconds || 60) === sec
-                    ? 'bg-purple-500 text-white'
-                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                    ? 'bg-purple-500 text-white border-purple-400'
+                    : 'surface-card text-theme-muted border-theme'
                 }`}
               >
                 {sec}s
@@ -296,89 +300,97 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
         </div>
       </div>
 
-      {/* 2. Full Live sbagent.md Markdown Editor */}
-      <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <FileText className="w-4 h-4 text-cyan-400" />
-            <span className="font-bold text-slate-200 text-sm">sbagent.md Strategy Specification</span>
+      {/* 2. Live sbagent.md Markdown Editor */}
+      <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileText className="w-4 h-4 text-cyan-400 shrink-0" />
+            <span className="font-bold text-theme-primary text-sm truncate">
+              sbagent.md Specification
+            </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
+              type="button"
               onClick={fetchScript}
               disabled={loading}
-              className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center text-theme-muted hover:text-theme-primary rounded-lg surface-card border border-theme cursor-pointer"
               title="Reload from disk"
+              aria-label="Reload sbagent.md"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
             <button
+              type="button"
               onClick={handleSave}
               disabled={saving}
-              className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono font-bold text-xs flex items-center gap-1 transition-all shadow-md shadow-cyan-950/40 disabled:opacity-50"
+              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono font-bold text-xs flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{saving ? 'Saving...' : 'Save & Reload'}</span>
+              <span>{saving ? 'Saving...' : 'Save'}</span>
             </button>
           </div>
         </div>
 
         {saveSuccess && (
-          <div className="flex items-center gap-1.5 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-mono text-[11px] animate-fade-in">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>sbagent.md successfully updated & hot-reloaded!</span>
+          <div className="flex items-center gap-1.5 p-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 font-mono text-[11px]">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>sbagent.md updated &amp; hot-reloaded.</span>
           </div>
         )}
 
-        {/* Quick Rule Inserter Chips */}
         <div className="flex flex-wrap gap-1.5 items-center">
-          <span className="text-[10px] text-slate-500 font-mono">Insert Directive:</span>
+          <span className="text-[10px] text-theme-muted font-mono">Insert Directive:</span>
           <button
+            type="button"
             onClick={() =>
               insertRule(
-                `### 🔄 Dynamic Symbol Rotation Clause\n- Autonomous Hunt: Active across ${allowedSymbols.join(', ')}\n- Rotate on BB Squeeze (< 0.0018) or RSI Chop (48-52).\n- Cooldown: 60s minimum.`
+                `### Dynamic Symbol Rotation Clause\n- Autonomous Hunt: Active across ${allowedSymbols.join(', ')}\n- Rotate on BB Squeeze (< 0.0018) or RSI Chop (48-52).\n- Cooldown: 60s minimum.`
               )
             }
-            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-purple-300 font-mono text-[10px] border border-slate-700"
+            className="min-h-[34px] px-2.5 py-1 rounded-lg surface-card hover:border-cyan-500/40 text-purple-300 font-mono text-[10px] border border-theme cursor-pointer"
           >
             + Auto-Rotation Rule
           </button>
           <button
+            type="button"
             onClick={() =>
               insertRule(
-                `### 📐 Half-Kelly Risk Directive\n- Stake Bounds: 1.0% to 2.5% max portfolio equity.\n- If consecutive losses >= 2, scale down immediately to Quarter-Kelly.`
+                `### Half-Kelly Risk Directive\n- Stake Bounds: 1.0% to 2.5% max portfolio equity.\n- If consecutive losses >= 2, scale down immediately to Quarter-Kelly.`
               )
             }
-            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-mono text-[10px] border border-slate-700"
+            className="min-h-[34px] px-2.5 py-1 rounded-lg surface-card hover:border-cyan-500/40 text-cyan-300 font-mono text-[10px] border border-theme cursor-pointer"
           >
             + Half-Kelly Rule
           </button>
           <button
+            type="button"
             onClick={() =>
               insertRule(
-                `### 🛡️ Drawdown Circuit Breaker\n- Halt all autonomous execution if session peak drawdown exceeds 5.0%.`
+                `### Drawdown Circuit Breaker\n- Halt all autonomous execution if session peak drawdown exceeds 5.0%.`
               )
             }
-            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-rose-300 font-mono text-[10px] border border-slate-700"
+            className="min-h-[34px] px-2.5 py-1 rounded-lg surface-card hover:border-cyan-500/40 text-rose-300 font-mono text-[10px] border border-theme cursor-pointer"
           >
             + Max Drawdown Stop
           </button>
         </div>
 
-        {/* Code/Markdown Textarea */}
-        <div className="relative">
+        <div>
           <textarea
             value={content}
             onChange={(e) => setContent(e.target.value)}
             disabled={loading}
-            rows={14}
-            className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-[11px] leading-relaxed text-slate-200 focus:outline-none focus:border-cyan-500 resize-y shadow-inner"
+            rows={12}
+            className="w-full surface-card border border-theme rounded-xl p-3 font-mono text-[11px] leading-relaxed text-theme-primary focus:outline-none focus:border-cyan-500 resize-y"
             placeholder="Loading sbagent.md..."
           />
-          <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-1 px-1">
-            <span>Lines: {content.split('\n').length} | Characters: {content.length}</span>
-            <span>Target File: /sbagent.md</span>
+          <div className="flex items-center justify-between text-[10px] font-mono text-theme-muted pt-1 px-1 tabular-nums">
+            <span>
+              Lines: {content.split('\n').length} · Characters: {content.length}
+            </span>
+            <span>/sbagent.md</span>
           </div>
         </div>
       </div>

@@ -36,7 +36,7 @@ export function calculateDerivRealtimePnL(
   _volatility = 0.002
 ): RealtimePnLResult {
   const isCall = trade.decision.includes('BUY') || trade.decision.includes('CALL');
-  const entry = trade.entryPrice || currentPrice;
+  const entry = trade.entryPrice || trade.entrySpot || currentPrice;
   const stake = trade.amount || 0;
   const currentSpot = typeof trade.currentSpot === 'number' ? trade.currentSpot : currentPrice;
   const priceDelta = isCall ? currentSpot - entry : entry - currentSpot;

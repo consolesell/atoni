@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { TechnicalIndicators, MarketRegime, CoreRiskMetrics } from '../types/trading';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
+import { formatMoney, formatSignedMoney } from '../lib/currency';
 
 interface BrainAnatomyModalProps {
   isOpen: boolean;
@@ -61,9 +63,24 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
   const [pulseActive, setPulseActive] = useState<boolean>(true);
   const [synapseTick, setSynapseTick] = useState<number>(0);
 
-  // Neural animation interval
+  // Escape key close
   useEffect(() => {
     if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  // Neural animation interval (disabled when reduced-motion is enabled)
+  useEffect(() => {
+    if (!isOpen) return;
+    if (typeof document !== 'undefined' && document.documentElement.classList.contains('reduced-motion')) {
+      return;
+    }
     const interval = setInterval(() => {
       setSynapseTick((t) => (t + 1) % 100);
     }, 120);
@@ -72,18 +89,41 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
 
   if (!isOpen) return null;
 
-  const rsiVal = indicators?.rsiNow ? indicators.rsiNow.toFixed(1) : '54.2';
-  const patternName = indicators?.pattern?.pattern || 'BULLISH_ENGULFING';
-  const patternStrength = indicators?.pattern?.strength
+  const rsiVal = typeof indicators?.rsiNow === 'number' && Number.isFinite(indicators.rsiNow)
+    ? indicators.rsiNow.toFixed(1)
+    : '--';
+  const patternName = indicators?.pattern?.pattern || 'None Detected';
+  const patternStrength = typeof indicators?.pattern?.strength === 'number'
     ? `${(indicators.pattern.strength * 100).toFixed(0)}%`
-    : '85%';
-  const profitFactor = riskMetrics?.profitFactor ? riskMetrics.profitFactor.toFixed(2) : '2.35';
-  const maxDrawdown = riskMetrics?.maxDrawdownPercent
+    : '--';
+  const profitFactor = typeof riskMetrics?.profitFactor === 'number' && Number.isFinite(riskMetrics.profitFactor)
+    ? riskMetrics.profitFactor.toFixed(2)
+    : '--';
+  const maxDrawdown = typeof riskMetrics?.maxDrawdownPercent === 'number' && Number.isFinite(riskMetrics.maxDrawdownPercent)
     ? `${riskMetrics.maxDrawdownPercent.toFixed(1)}%`
-    : '1.2%';
-  const kellyStake = riskMetrics?.recommendedKellyStake
-    ? `$${riskMetrics.recommendedKellyStake.toFixed(2)}`
-    : '$4.50';
+    : '--';
+  const kellyStake = typeof riskMetrics?.recommendedKellyStake === 'number' && Number.isFinite(riskMetrics.recommendedKellyStake)
+    ? formatMoney(riskMetrics.recommendedKellyStake, 'USD')
+    : '--';
+  const expectancyVal = typeof riskMetrics?.tradeExpectancy === 'number' && Number.isFinite(riskMetrics.tradeExpectancy)
+    ? `${formatSignedMoney(riskMetrics.tradeExpectancy, 'USD')} / trade`
+    : '--';
+  const bbUpper = indicators?.bbNow?.upper;
+  const bbLower = indicators?.bbNow?.lower;
+  const bbWidthVal = typeof bbUpper === 'number' && typeof bbLower === 'number' && currentPrice > 0
+    ? `${(((bbUpper - bbLower) / currentPrice) * 100).toFixed(2)}%`
+    : '--';
+  const atrVal = typeof indicators?.atrNow === 'number' && Number.isFinite(indicators.atrNow)
+    ? indicators.atrNow.toFixed(3)
+    : '--';
+  const emaTrendVal =
+    typeof indicators?.ma14Now === 'number' && typeof indicators?.ma50Now === 'number'
+      ? indicators.ma14Now > indicators.ma50Now
+        ? 'BULLISH (EMA14 > 50)'
+        : indicators.ma14Now < indicators.ma50Now
+        ? 'BEARISH (EMA14 < 50)'
+        : 'NEUTRAL'
+      : '--';
 
   // Cognitive Nodes Graph Definition
   const nodes: CognitiveNode[] = [
@@ -93,15 +133,15 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
       category: 'INGESTION',
       x: 100,
       y: 180,
-      status: 'ACTIVE',
-      latencyMs: 18,
+      status: currentPrice > 0 ? 'ACTIVE' : 'IDLE',
+      latencyMs: 0,
       confidenceWeight: 98,
       description: 'High-frequency WebSocket tick buffer and micro-momentum differential scanner.',
       metrics: [
-        { label: 'Ingestion Speed', value: '1.9 ticks/s', status: 'optimal' },
-        { label: 'Socket Ping Latency', value: '24ms', status: 'optimal' },
-        { label: 'Tick Buffer Depth', value: '120 frames', status: 'normal' },
-        { label: 'Spot Price Delta', value: currentPrice ? currentPrice.toFixed(3) : '7448.51', status: 'normal' },
+        { label: 'Active Symbol', value: symbol || '--', status: 'normal' },
+        { label: 'Feed State', value: currentPrice > 0 ? 'Streaming' : 'Standby', status: currentPrice > 0 ? 'optimal' : 'alert' },
+        { label: 'Regime Context', value: regime?.type?.replace(/_/g, ' ') || '--', status: 'normal' },
+        { label: 'Spot Price', value: currentPrice > 0 ? currentPrice.toFixed(3) : '--', status: 'normal' },
       ],
       connections: ['candlestick_memory', 'technical_indicators'],
     },
@@ -111,15 +151,15 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
       category: 'PATTERN',
       x: 280,
       y: 90,
-      status: 'ACTIVE',
-      latencyMs: 32,
+      status: indicators?.pattern ? 'ACTIVE' : 'IDLE',
+      latencyMs: 0,
       confidenceWeight: 88,
       description: 'Geometric candlestick recognition engine with Bayesian adaptive win-probability memory.',
       metrics: [
-        { label: 'Active Pattern', value: patternName.replace(/_/g, ' '), status: 'optimal' },
-        { label: 'Pattern Conviction', value: patternStrength, status: 'optimal' },
-        { label: 'Adaptive Memory', value: '10 Patterns Logged', status: 'normal' },
-        { label: 'Historical Win-Prob', value: '69.4%', status: 'optimal' },
+        { label: 'Active Pattern', value: patternName.replace(/_/g, ' '), status: indicators?.pattern ? 'optimal' : 'normal' },
+        { label: 'Pattern Conviction', value: patternStrength, status: indicators?.pattern ? 'optimal' : 'normal' },
+        { label: 'Pattern Bias', value: indicators?.pattern?.signal?.replace(/_/g, ' ') || '--', status: 'normal' },
+        { label: 'EMA Trend', value: emaTrendVal, status: 'normal' },
       ],
       connections: ['gemini_cognition', 'consensus_arbiter'],
     },
@@ -129,33 +169,33 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
       category: 'INDICATORS',
       x: 280,
       y: 270,
-      status: 'ACTIVE',
-      latencyMs: 12,
+      status: indicators ? 'ACTIVE' : 'IDLE',
+      latencyMs: 0,
       confidenceWeight: 92,
       description: 'Real-time computation matrix: RSI 14, EMA 14/50 crosses, Bollinger Bands, and ATR volatility.',
       metrics: [
         { label: 'RSI (14-period)', value: rsiVal, status: Number(rsiVal) > 65 || Number(rsiVal) < 35 ? 'alert' : 'normal' },
-        { label: 'Market Regime', value: regime?.type?.replace(/_/g, ' ') || 'EQUILIBRIUM', status: 'normal' },
-        { label: 'Bollinger Width', value: '0.0034 Exp.', status: 'optimal' },
-        { label: 'ATR Micro-Vol', value: '1.24 pts', status: 'normal' },
+        { label: 'Market Regime', value: regime?.type?.replace(/_/g, ' ') || '--', status: 'normal' },
+        { label: 'Bollinger Width', value: bbWidthVal, status: 'normal' },
+        { label: 'ATR Volatility', value: atrVal, status: 'normal' },
       ],
       connections: ['gemini_cognition', 'consensus_arbiter'],
     },
     {
       id: 'gemini_cognition',
-      name: 'SBAgent Gemini Cognition Center',
+      name: 'SBAgent Cognitive Synthesis Center',
       category: 'AI_COGNITION',
       x: 480,
       y: 180,
       status: 'COMPUTING',
-      latencyMs: 145,
-      confidenceWeight: 95,
+      latencyMs: 0,
+      confidenceWeight: confidence,
       description: 'High-level algorithmic synthesis, multimodal reasoning, and market catalyst evaluation.',
       metrics: [
-        { label: 'AI Model', value: 'Gemini 3.7 Flash', status: 'optimal' },
+        { label: 'Engine Pipeline', value: 'ACDE + ASIRE', status: 'optimal' },
         { label: 'Cognitive Confidence', value: `${confidence}%`, status: 'optimal' },
-        { label: 'Creator Alignment', value: 'Givan / Kingvan', status: 'optimal' },
-        { label: 'Self-Aware Code Logic', value: 'Active (sbagent.md)', status: 'optimal' },
+        { label: 'Operator Profile', value: 'Givan / Kingvan', status: 'normal' },
+        { label: 'Strategy Config', value: 'sbagent.md', status: 'normal' },
       ],
       connections: ['consensus_arbiter', 'dynamic_risk'],
     },
@@ -166,14 +206,14 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
       x: 680,
       y: 90,
       status: 'ACTIVE',
-      latencyMs: 22,
+      latencyMs: 0,
       confidenceWeight: 84,
       description: 'Weighted consensus between Trend Follower, Mean Reversion, and Volatility Scalper agents.',
       metrics: [
-        { label: 'Trend Follower Agent', value: '55% W / +1.2 Score', status: 'optimal' },
-        { label: 'Mean Reversion Agent', value: '52% W / +1.6 Score', status: 'optimal' },
-        { label: 'Volatility Scalper', value: '54% W / +0.9 Score', status: 'normal' },
-        { label: 'Agreement Score', value: '72% Concordance', status: 'optimal' },
+        { label: 'Win Rate', value: typeof riskMetrics?.winRate === 'number' ? `${(riskMetrics.winRate * 100).toFixed(1)}%` : '--', status: 'normal' },
+        { label: 'Total Settled', value: typeof riskMetrics?.totalTrades === 'number' ? String(riskMetrics.totalTrades) : '0', status: 'normal' },
+        { label: 'Regime Score', value: typeof regime?.confidence === 'number' ? `${(regime.confidence * 100).toFixed(0)}%` : '--', status: 'normal' },
+        { label: 'Signal Confluence', value: `${confidence}%`, status: 'optimal' },
       ],
       connections: ['dynamic_risk', 'execution_pipeline'],
     },
@@ -184,14 +224,14 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
       x: 680,
       y: 270,
       status: 'ACTIVE',
-      latencyMs: 8,
+      latencyMs: 0,
       confidenceWeight: 100,
       description: 'Dynamic position sizing using Half-Kelly Criterion and real-time session drawdown circuit breaker.',
       metrics: [
         { label: 'Kelly Stake Calc', value: kellyStake, status: 'optimal' },
-        { label: 'Profit Factor', value: profitFactor, status: Number(profitFactor) >= 1.5 ? 'optimal' : 'alert' },
+        { label: 'Profit Factor', value: profitFactor, status: Number(profitFactor) >= 1.5 ? 'optimal' : 'normal' },
         { label: 'Max Drawdown', value: maxDrawdown, status: 'normal' },
-        { label: 'Trade Expectancy', value: '+$0.64 / trade', status: 'optimal' },
+        { label: 'Trade Expectancy', value: expectancyVal, status: 'normal' },
       ],
       connections: ['execution_pipeline'],
     },
@@ -202,13 +242,13 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
       x: 880,
       y: 180,
       status: 'ACTIVE',
-      latencyMs: 44,
+      latencyMs: 0,
       confidenceWeight: 96,
-      description: 'High-speed Deriv WebSocket contract dispatcher with duration optimization and slippage verification.',
+      description: 'Authoritative Deriv WebSocket contract dispatcher with ACDE duration validation and risk verification.',
       metrics: [
-        { label: 'WS Dispatch State', value: 'READY / AUTHED', status: 'optimal' },
-        { label: 'Duration Engine', value: '15m Optimal', status: 'normal' },
-        { label: 'Slippage Guard', value: '< 0.02% Strict', status: 'optimal' },
+        { label: 'WS Dispatch State', value: currentPrice > 0 ? 'READY' : 'WAITING', status: currentPrice > 0 ? 'optimal' : 'alert' },
+        { label: 'Duration Engine', value: 'ACDE Governed', status: 'normal' },
+        { label: 'Risk Shield', value: 'Active', status: 'optimal' },
         { label: 'Auto-Bot Bridge', value: 'Synchronized', status: 'optimal' },
       ],
       connections: [],
@@ -225,41 +265,58 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-5xl bg-slate-900 border border-slate-800 shadow-2xl rounded-2xl flex flex-col text-slate-100 max-h-[92vh] overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/75 backdrop-blur-md animate-in fade-in duration-200"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="brain-anatomy-modal-title"
+    >
+      <div className="relative w-full max-w-5xl surface-card border border-theme shadow-2xl rounded-2xl flex flex-col text-theme-primary max-h-[92vh] overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 bg-slate-950/90 border-b border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-4 surface-muted border-b border-theme">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shadow-lg shadow-cyan-500/20">
-              <Brain className="w-5 h-5 animate-pulse" />
+            <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shadow-lg shadow-cyan-500/20 shrink-0">
+              <Brain className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base sm:text-lg font-black tracking-tight text-white font-sans">
-                  SBAGENT BRAIN ANATOMY & COGNITIVE DASHBOARD
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 id="brain-anatomy-modal-title" className="text-base sm:text-lg font-black tracking-tight text-theme-primary font-sans">
+                  SBAGENT BRAIN ANATOMY &amp; COGNITIVE DASHBOARD
                 </h2>
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                  LIVE NEURAL TELEMETRY
+                  LIVE TELEMETRY
                 </span>
               </div>
-              <p className="text-xs text-slate-400 font-mono">
-                Interactive mapping of SBAgent’s cognitive nodes, dynamic risk engine, and processing latency
+              <p className="text-xs text-theme-secondary font-mono">
+                Interactive mapping of SBAgent cognitive nodes, dynamic risk engine, and active pipeline state
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
             <button
-              onClick={handlePulseTrigger}
-              className="px-3 py-1.5 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 rounded-xl text-xs font-mono font-bold flex items-center gap-1.5 transition-all shadow-sm"
-              title="Trigger real-time neural deliberation pulse"
+              type="button"
+              onClick={() => {
+                triggerHaptic('medium');
+                handlePulseTrigger();
+              }}
+              className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 rounded-xl text-xs font-mono font-bold flex items-center gap-1.5 transition-all shadow-sm"
+              title="Trigger real-time cognitive deliberation"
             >
               <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
               <span>Pulse Deliberation</span>
             </button>
             <button
-              onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                onClose();
+              }}
+              aria-label="Close brain anatomy dashboard"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center text-theme-secondary hover:text-theme-primary rounded-lg hover:bg-slate-800/60 transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
@@ -269,18 +326,18 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
         {/* Content Area */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 flex flex-col gap-4">
           {/* Main Visual Brain Anatomy Graph Canvas/SVG */}
-          <div className="relative bg-slate-950/80 border border-slate-800/80 rounded-2xl p-4 overflow-x-auto scrollbar-thin">
-            <div className="text-[11px] font-mono text-slate-400 flex items-center justify-between mb-2">
+          <div className="relative surface-muted border border-theme rounded-2xl p-4 overflow-x-auto scrollbar-thin">
+            <div className="text-[11px] font-mono text-theme-secondary flex flex-wrap items-center justify-between gap-2 mb-2">
               <div className="flex items-center gap-2">
                 <Activity className="w-3.5 h-3.5 text-cyan-400" />
-                <span>COGNITIVE NEURAL SYNAPSES (Click any node to inspect live metrics)</span>
+                <span>COGNITIVE NEURAL SYNAPSES (Select any node to inspect live metrics)</span>
               </div>
               <div className="flex items-center gap-3">
                 <span className="flex items-center gap-1 text-emerald-400">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> Active Node
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> Active Node
                 </span>
                 <span className="flex items-center gap-1 text-cyan-400">
-                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" /> Computing
+                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" /> Computing
                 </span>
               </div>
             </div>
@@ -400,7 +457,6 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
                           ? '#f59e0b'
                           : '#10b981'
                       }
-                      className={node.status === 'COMPUTING' ? 'animate-pulse' : ''}
                     />
 
                     {/* Node Text Label */}
@@ -420,7 +476,7 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
                       textAnchor="middle"
                       className="text-[9px] font-mono fill-slate-500"
                     >
-                      {node.latencyMs}ms
+                      {node.confidenceWeight}%
                     </text>
                   </g>
                 );
@@ -429,52 +485,52 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
           </div>
 
           {/* Detailed Node Inspection Card */}
-          <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+          <div className="surface-muted border border-theme rounded-2xl p-4 sm:p-5 flex flex-col gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-theme">
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm sm:text-base font-extrabold text-white font-sans flex items-center gap-2">
+                  <h3 className="text-sm sm:text-base font-extrabold text-theme-primary font-sans flex items-center gap-2 flex-wrap">
                     <span>{selectedNode.name}</span>
                     <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
                       {selectedNode.category}
                     </span>
                   </h3>
                 </div>
-                <p className="text-xs text-slate-400 mt-1 font-sans leading-relaxed">
+                <p className="text-xs text-theme-secondary mt-1 font-sans leading-relaxed">
                   {selectedNode.description}
                 </p>
               </div>
 
-              {/* Status & Latency Pills */}
-              <div className="flex items-center gap-2 font-mono text-xs shrink-0">
-                <div className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center gap-2">
-                  <span className="text-slate-400 text-[11px]">STATUS:</span>
+              {/* Status & Weight Chips */}
+              <div className="flex items-center gap-2 font-mono text-xs shrink-0 tabular-nums">
+                <div className="px-3 py-1.5 rounded-xl surface-card border border-theme flex items-center gap-2">
+                  <span className="text-theme-secondary text-[11px]">STATUS:</span>
                   <span className="text-emerald-400 font-bold flex items-center gap-1">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     {selectedNode.status}
                   </span>
                 </div>
-                <div className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center gap-2">
-                  <Clock className="w-3.5 h-3.5 text-cyan-400" />
-                  <span className="text-slate-200 font-bold">{selectedNode.latencyMs} ms</span>
+                <div className="px-3 py-1.5 rounded-xl surface-card border border-theme flex items-center gap-2">
+                  <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="text-theme-primary font-bold">{selectedNode.confidenceWeight}%</span>
                 </div>
               </div>
             </div>
 
             {/* Live Evaluation Metrics Grid */}
             <div>
-              <div className="text-[11px] font-mono font-bold text-slate-400 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+              <div className="text-[11px] font-mono font-bold text-theme-secondary uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
                 <Gauge className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Live Evaluation Metrics & Weights</span>
+                <span>Live Evaluation Metrics &amp; Weights</span>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {selectedNode.metrics.map((metric, idx) => (
                   <div
                     key={idx}
-                    className="p-3 bg-slate-900/90 border border-slate-800/90 rounded-xl flex flex-col justify-between"
+                    className="p-3 surface-card border border-theme rounded-xl flex flex-col justify-between tabular-nums"
                   >
-                    <span className="text-[10px] text-slate-400 font-mono leading-tight">
+                    <span className="text-[10px] text-theme-secondary font-mono leading-tight">
                       {metric.label}
                     </span>
                     <span
@@ -483,7 +539,7 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
                           ? 'text-emerald-400'
                           : metric.status === 'alert'
                           ? 'text-amber-400'
-                          : 'text-slate-100'
+                          : 'text-theme-primary'
                       }`}
                     >
                       {metric.value}
@@ -494,12 +550,12 @@ export const BrainAnatomyModal: React.FC<BrainAnatomyModalProps> = ({
             </div>
 
             {/* Subsystem Health & Creator Verification */}
-            <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between text-xs font-mono text-slate-400 gap-2">
+            <div className="p-3 surface-card border border-theme rounded-xl flex flex-col sm:flex-row sm:items-center justify-between text-xs font-mono text-theme-secondary gap-2">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Engineered & calibrated for <strong>Givan (Kingvan)</strong> with real-time Kelly sizing.</span>
+                <span>Engineered &amp; calibrated for <strong>Givan (Kingvan)</strong> with real-time Kelly sizing.</span>
               </div>
-              <div className="flex items-center gap-2 text-[11px] text-cyan-400">
+              <div className="flex items-center gap-2 text-[11px] text-cyan-400 tabular-nums">
                 <Cpu className="w-3.5 h-3.5" />
                 <span>Confidence Weight: {selectedNode.confidenceWeight}%</span>
               </div>

@@ -127,12 +127,12 @@ export const AgentVoiceCompanion: React.FC<AgentVoiceCompanionProps> = ({
   };
 
   return (
-    <div className="fixed bottom-3 sm:bottom-4 right-3 sm:right-4 z-40 max-w-[94vw] sm:max-w-md w-full transition-all duration-300 pointer-events-none">
-      <div className="pointer-events-auto bg-slate-950/95 border border-cyan-500/30 rounded-2xl shadow-2xl shadow-cyan-950/40 backdrop-blur-xl overflow-hidden">
+    <div className="fixed bottom-[calc(var(--mobile-exec-bar-height,68px)+12px)] lg:bottom-4 right-3 lg:right-4 z-40 max-w-[calc(100vw-24px)] sm:max-w-md w-full transition-all duration-300 pointer-events-none">
+      <div className="pointer-events-auto surface-card border border-cyan-500/30 rounded-2xl shadow-2xl shadow-cyan-950/40 backdrop-blur-xl overflow-hidden">
         {/* Top Mini Header / Status Pill */}
         <div
           onClick={() => setIsExpanded(!isExpanded)}
-          className="flex items-center justify-between px-3.5 py-2.5 bg-gradient-to-r from-slate-900/90 via-slate-900/90 to-cyan-950/40 cursor-pointer select-none hover:bg-slate-900 transition-colors"
+          className="flex items-center justify-between px-3.5 py-2.5 surface-muted cursor-pointer select-none hover:opacity-95 transition-colors"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             {/* Agent Avatar Icon with dynamic talking radar rings */}
@@ -148,22 +148,22 @@ export const AgentVoiceCompanion: React.FC<AgentVoiceCompanionProps> = ({
                 <span className="text-xs font-bold font-mono tracking-wide text-cyan-300 truncate">
                   {currentPersona.name}
                 </span>
-                <span className="hidden sm:inline-block px-1.5 py-0.2 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/60 text-[9px] font-mono font-semibold">
+                <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/60 text-[9px] font-mono font-semibold">
                   VOICE AGENT
                 </span>
               </div>
 
               {/* Status or Speaking Transcript Snippet */}
-              <div className="text-[10px] text-slate-400 font-mono truncate max-w-[200px] sm:max-w-xs">
+              <div className="text-[10px] text-theme-secondary font-mono truncate max-w-[200px] sm:max-w-xs">
                 {voiceState.isSpeaking ? (
-                  <span className="text-emerald-400 font-semibold animate-pulse flex items-center gap-1">
+                  <span className="text-emerald-400 font-semibold flex items-center gap-1">
                     <Radio className="w-2.5 h-2.5 text-emerald-400" />
                     Speaking...
                   </span>
                 ) : voiceState.isEnabled ? (
                   <span>Ready • Tap for audio briefings</span>
                 ) : (
-                  <span className="text-slate-500">Voice Muted</span>
+                  <span className="text-theme-muted">Voice Muted</span>
                 )}
               </div>
             </div>
@@ -217,9 +217,9 @@ export const AgentVoiceCompanion: React.FC<AgentVoiceCompanionProps> = ({
 
         {/* Live Active Spoken Transcript Box (When Speaking) */}
         {voiceState.isSpeaking && voiceState.currentText && (
-          <div className="px-3.5 py-2 bg-slate-900/90 border-t border-cyan-500/20 text-xs font-sans text-slate-200 flex items-start gap-2">
-            <Radio className="w-3.5 h-3.5 text-cyan-400 mt-0.5 shrink-0 animate-spin" />
-            <p className="line-clamp-2 italic text-slate-300 text-[11px] leading-relaxed">
+          <div className="px-3.5 py-2 surface-muted border-t border-cyan-500/20 text-xs font-sans text-theme-primary flex items-start gap-2">
+            <Radio className="w-3.5 h-3.5 text-cyan-400 mt-0.5 shrink-0" />
+            <p className="line-clamp-2 italic text-theme-secondary text-[11px] leading-relaxed">
               "{voiceState.currentText}"
             </p>
           </div>

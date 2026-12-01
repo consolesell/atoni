@@ -4,6 +4,7 @@ import { loadLocalNotes, saveLocalNotes, persistNote, getGoogleKeepUrl } from '.
 import { createTradingReportDoc, TradingReportData } from './googleDocs';
 import { BotState, MarketRegime, TradingAgent, AIPredictionResult, DecisionResult, TradeRecord, CoreRiskMetrics } from '../types/trading';
 import { sanitizeForPersistence } from './securitySanitizer';
+import { isSettledClosedResult, isWinningTrade } from './contractLifecycle';
 
 export interface AutoSyncDataPayload {
   uid?: string;
@@ -194,10 +195,11 @@ class AutoSyncEngine {
 
     // 2. Google Keep & Trading Notes Sync
     const keepNoteId = `keep-sync-${now.toISOString().slice(0, 10)}`;
+    const settledTrades = payload.closedTrades.filter((t) => isSettledClosedResult(t.result));
     const winRate = payload.riskMetrics?.winRate
       ? payload.riskMetrics.winRate * 100
-      : payload.closedTrades.length > 0
-      ? (payload.closedTrades.filter((t) => t.result === 'WIN').length / payload.closedTrades.length) * 100
+      : settledTrades.length > 0
+      ? (settledTrades.filter((t) => isWinningTrade(t)).length / settledTrades.length) * 100
       : 65;
 
     const agentList = payload.agents || [];

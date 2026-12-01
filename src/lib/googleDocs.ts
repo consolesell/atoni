@@ -1,4 +1,5 @@
 import { AIPredictionResult, DecisionResult, TechnicalIndicators, TradeRecord } from '../types/trading';
+import { isLosingTrade, isWinningTrade } from './contractLifecycle';
 import { calculateCoreRiskMetrics } from './riskEngine';
 
 export interface GoogleDocItem {
@@ -130,7 +131,7 @@ export async function createTradingReportDoc(
     bodyText += `-------------------------------------------------------------------------\n`;
     data.tradeHistory.slice(0, 15).forEach((t, i) => {
       const pnl = t.profit !== undefined ? `${t.profit >= 0 ? '+' : ''}$${t.profit.toFixed(2)}` : 'Pending';
-      const outcome = t.result === 'WIN' ? 'WIN' : t.result === 'LOSS' ? 'LOSS' : t.result;
+      const outcome = t.result === 'SOLD' ? 'SOLD' : isWinningTrade(t) ? 'WIN' : isLosingTrade(t) ? 'LOSS' : t.result;
       bodyText += `${i + 1}. [${new Date(t.timestamp).toLocaleTimeString()}] ${t.decision} ${t.symbol} | Stake: $${t.amount.toFixed(2)} | Outcome: ${outcome} (${pnl})\n`;
     });
     bodyText += `\n`;

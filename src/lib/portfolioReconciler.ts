@@ -1,4 +1,14 @@
 import { DurationUnit, PendingPurchaseIntent, PortfolioPnLSummary, TradeRecord } from '../types/trading';
+import {
+  contractIdsMatch,
+  isOpenTrade,
+  isSettledClosedResult,
+  isTerminalTrade,
+  mergeTradeLists,
+  mergeTradeRecords,
+  normalizeContractId,
+  normalizeSettledResult,
+} from './contractLifecycle';
 
 export interface ReconcileBrokerInput {
   openPortfolioContracts?: Array<{
@@ -162,11 +172,16 @@ export class PortfolioReconciler {
     const portfolioChecked = params.broker.portfolioChecked !== false;
     const statementChecked = params.broker.statementChecked !== false;
 
-    const openIds = new Set(brokerOpen.map((c) => String(c.contract_id)));
+    const openIds = new Set(
+      brokerOpen
+        .map((c) => normalizeContractId(c.contract_id))
+        .filter((id): id is string => Boolean(id))
+    );
     const settledMap = new Map<string, NonNullable<ReconcileBrokerInput['settledTransactions']>[number]>();
     for (const tx of brokerSettled) {
-      if (tx.contract_id !== undefined && tx.contract_id !== null) {
-        settledMap.set(String(tx.contract_id), tx);
+      const cid = normalizeContractId(tx.contract_id);
+      if (cid) {
+        settledMap.set(cid, tx);
       }
     }
 
@@ -176,16 +191,17 @@ export class PortfolioReconciler {
 
     // Resolve any pending/timed-out intents against broker open contracts or account statement transactions
     for (const [intentId, intent] of this.pendingIntents.entries()) {
-      if (intent.contractId && openIds.has(String(intent.contractId))) {
-        matchedOpenContractIds.push(intent.contractId);
+      const intentCid = normalizeContractId(intent.contractId);
+      if (intentCid && openIds.has(intentCid)) {
+        matchedOpenContractIds.push(intentCid);
         this.pendingIntents.delete(intentId);
         this.unresolvedTimeoutIds.delete(intentId);
         resolvedTimeoutIntents.push(intentId);
         continue;
       }
 
-      if (intent.contractId && settledMap.has(String(intent.contractId))) {
-        newlySettledContractIds.push(intent.contractId);
+      if (intentCid && settledMap.has(intentCid)) {
+        newlySettledContractIds.push(intentCid);
         this.pendingIntents.delete(intentId);
         this.unresolvedTimeoutIds.delete(intentId);
         resolvedTimeoutIntents.push(intentId);
@@ -244,8 +260,9 @@ export class PortfolioReconciler {
     }
 
     const updatedOpenTrades = params.openTrades.map((trade) => {
-      if (trade.contract_id && openIds.has(String(trade.contract_id))) {
-        matchedOpenContractIds.push(trade.contract_id);
+      const tradeCid = normalizeContractId(trade.contract_id);
+      if (tradeCid && openIds.has(tradeCid)) {
+        matchedOpenContractIds.push(tradeCid);
         return {
           ...trade,
           isDerivRealTime: true,
@@ -264,8 +281,214 @@ export class PortfolioReconciler {
   }
 
   /**
+   * Hydrates local openTrades with authoritative open contracts returned by Deriv `portfolio: 1`.
+   * Preserves existing local open trades across temporary disconnects unless confirmed settled,
+   * and recovers open contracts that occurred prior to page reload/reconnect.
+   */
+  public hydrateBrokerPortfolioContracts(params: {
+    openPortfolioContracts: NonNullable<ReconcileBrokerInput['openPortfolioContracts']>;
+    existingOpenTrades: TradeRecord[];
+    closedTrades: TradeRecord[];
+    mode: TradeRecord['mode'];
+    accountId?: string | null;
+    defaultSymbol?: string;
+    sessionId?: string | null;
+  }): TradeRecord[] {
+    const closedIds = new Set(
+      params.closedTrades
+        .filter((t) => isTerminalTrade(t))
+        .map((t) => normalizeContractId(t.contract_id ?? t.id))
+        .filter((id): id is string => Boolean(id))
+    );
+
+    const hydrated: TradeRecord[] = [];
+    for (const c of params.openPortfolioContracts || []) {
+      const cid = normalizeContractId(c.contract_id);
+      if (!cid || closedIds.has(cid)) continue;
+
+      const existing = params.existingOpenTrades.find((t) =>
+        contractIdsMatch(t.contract_id ?? t.id, cid)
+      );
+      const rawType = String(c.contract_type || '').toUpperCase();
+      const decision: TradeRecord['decision'] = rawType.includes('PUT') || rawType.includes('SELL')
+        ? 'PUT'
+        : 'CALL';
+      const inferredSymbol =
+        c.symbol ||
+        existing?.symbol ||
+        params.defaultSymbol ||
+        'R_100';
+
+      const brokerPatch: TradeRecord = {
+        id: existing?.id || cid,
+        contract_id: c.contract_id,
+        timestamp: existing?.timestamp || (c.date_start ? new Date(c.date_start * 1000).toISOString() : new Date().toISOString()),
+        mode: existing?.mode || params.mode,
+        symbol: inferredSymbol,
+        amount: typeof c.buy_price === 'number' && c.buy_price > 0 ? c.buy_price : existing?.amount ?? 1,
+        decision: existing?.decision || decision,
+        result: existing && isOpenTrade(existing) ? existing.result : 'PENDING',
+        profit: existing?.profit ?? 0,
+        payout: typeof c.payout === 'number' ? c.payout : existing?.payout,
+        confidence: existing?.confidence ?? 0.65,
+        agent: existing?.agent || 'Deriv Portfolio',
+        regime: existing?.regime || 'NEUTRAL',
+        duration: existing?.duration ?? 1,
+        durationUnit: existing?.durationUnit ?? 'minutes',
+        entryPrice: existing?.entryPrice ?? 0,
+        dateStart: c.date_start ?? existing?.dateStart,
+        dateExpiry: c.expiry_time ?? existing?.dateExpiry,
+        isDerivRealTime: true,
+        status: 'open',
+        accountId: existing?.accountId ?? params.accountId ?? undefined,
+        sessionId: existing?.sessionId ?? params.sessionId ?? undefined,
+        settlementSource: existing?.settlementSource ?? 'PORTFOLIO_RECONCILE',
+        lastUpdatedAt: Date.now(),
+      };
+
+      hydrated.push(existing ? mergeTradeRecords(existing, brokerPatch) : brokerPatch);
+    }
+
+    // Preserve local open trades that haven't been settled yet even if temporarily absent during reconnect
+    const preservedOpen = params.existingOpenTrades.filter(
+      (t) => isOpenTrade(t) && !closedIds.has(normalizeContractId(t.contract_id ?? t.id) || '')
+    );
+
+    return mergeTradeLists(hydrated, preservedOpen);
+  }
+
+  /**
+   * Resolves missed contract settlements from Deriv `statement: 1` responses.
+   * Recovers both open trades whose `proposal_open_contract` settlement fired offline and
+   * terminal sell transactions from the active account statement.
+   */
+  public resolveBrokerStatementSettlements(params: {
+    settledTransactions: NonNullable<ReconcileBrokerInput['settledTransactions']>;
+    openTrades: TradeRecord[];
+    closedTrades: TradeRecord[];
+    mode: TradeRecord['mode'];
+    accountId?: string | null;
+  }): TradeRecord[] {
+    const settledUpdates: TradeRecord[] = [];
+    const buyTxByCid = new Map<string, NonNullable<ReconcileBrokerInput['settledTransactions']>[number]>();
+    for (const tx of params.settledTransactions || []) {
+      const cid = normalizeContractId(tx.contract_id);
+      if (!cid) continue;
+      const action = String(tx.action_type || tx.action || '').toLowerCase();
+      if (action === 'buy') {
+        buyTxByCid.set(cid, tx);
+      }
+    }
+
+    for (const tx of params.settledTransactions || []) {
+      const cid = normalizeContractId(tx.contract_id);
+      if (!cid) continue;
+      const action = String(tx.action_type || tx.action || '').toLowerCase();
+      if (action !== 'sell') continue;
+
+      const existingClosed = params.closedTrades.find((t) =>
+        contractIdsMatch(t.contract_id ?? t.id, cid)
+      );
+      if (existingClosed && isTerminalTrade(existingClosed)) {
+        continue;
+      }
+
+      const matchingOpen = params.openTrades.find((t) =>
+        contractIdsMatch(t.contract_id ?? t.id, cid)
+      );
+      const buyTx = buyTxByCid.get(cid);
+      const stake =
+        matchingOpen?.amount ??
+        (typeof tx.buy_price === 'number' && tx.buy_price > 0
+          ? tx.buy_price
+          : typeof buyTx?.amount === 'number'
+          ? Math.abs(buyTx.amount)
+          : undefined);
+      const sellPrice =
+        typeof tx.sell_price === 'number'
+          ? tx.sell_price
+          : typeof tx.amount === 'number'
+          ? tx.amount
+          : undefined;
+
+      if (typeof stake !== 'number' || typeof sellPrice !== 'number') {
+        continue;
+      }
+
+      const profit = Number((sellPrice - stake).toFixed(2));
+      const txTimeSec = tx.transaction_time;
+      const isEarlySold =
+        matchingOpen?.earlyExited ||
+        (matchingOpen?.dateExpiry && txTimeSec ? txTimeSec < matchingOpen.dateExpiry - 1 : false);
+      const normalizedResult = normalizeSettledResult({
+        pocStatus: isEarlySold ? 'sold' : profit > 0 ? 'won' : 'lost',
+        profit,
+        earlyExited: Boolean(isEarlySold),
+      });
+
+      const shortcode = String(tx.shortcode || buyTx?.shortcode || '');
+      const shortcodeParts = shortcode.split('_');
+      const inferredSymbol =
+        matchingOpen?.symbol ||
+        (shortcodeParts.length >= 2 && shortcodeParts[1] ? shortcodeParts[1] : undefined);
+      if (!inferredSymbol) continue;
+
+      const inferredDecision: TradeRecord['decision'] =
+        matchingOpen?.decision ||
+        (shortcode.startsWith('PUT') ? 'PUT' : 'CALL');
+
+      const baseRecord: TradeRecord = matchingOpen ?? {
+        id: cid,
+        contract_id: tx.contract_id,
+        timestamp: buyTx?.transaction_time
+          ? new Date(buyTx.transaction_time * 1000).toISOString()
+          : txTimeSec
+          ? new Date(txTimeSec * 1000).toISOString()
+          : new Date().toISOString(),
+        mode: params.mode,
+        symbol: inferredSymbol,
+        amount: stake,
+        decision: inferredDecision,
+        result: 'PENDING',
+        profit: 0,
+        confidence: 0.6,
+        agent: 'Deriv Statement Sync',
+        regime: 'NEUTRAL',
+        duration: 1,
+        durationUnit: 'minutes',
+        entryPrice: 0,
+        accountId: params.accountId ?? undefined,
+      };
+
+      const settledTrade = mergeTradeRecords(baseRecord, {
+        id: baseRecord.id,
+        contract_id: tx.contract_id,
+        result: normalizedResult,
+        profit,
+        payout: typeof tx.payout === 'number' ? tx.payout : baseRecord.payout,
+        sellPrice,
+        sellTransactionId: tx.transaction_id,
+        earlyExited: Boolean(isEarlySold || normalizedResult === 'SOLD'),
+        exitReason: isEarlySold
+          ? baseRecord.exitReason || 'Early Sold (Broker Statement Sync)'
+          : profit > 0
+          ? 'Broker Statement Win'
+          : 'Broker Statement Loss',
+        settlementSource: 'STATEMENT_RECONCILE',
+        settledAt: txTimeSec ? txTimeSec * 1000 : Date.now(),
+        status: 'closed',
+        isDerivRealTime: false,
+      });
+
+      settledUpdates.push(settledTrade);
+    }
+
+    return settledUpdates;
+  }
+
+  /**
    * Computes strictly separated P&L buckets:
-   * - realizedPnL: confirmed broker settlements only (WIN/LOSS/SOLD)
+   * - realizedPnL: confirmed broker settlements only (WIN/LOSS/WON/LOST/SOLD)
    * - liveDerivPnL: live proposal_open_contract P/L only
    * - estimatedPnL: always isolated (never merged into realized or live Deriv P/L)
    */
@@ -275,7 +498,7 @@ export class PortfolioReconciler {
   ): PortfolioPnLSummary {
     const realizedPnL = Number(
       closedTrades
-        .filter((t) => t.result === 'WIN' || t.result === 'LOSS' || t.result === 'SOLD')
+        .filter((t) => isSettledClosedResult(t.result))
         .reduce((acc, t) => acc + (Number.isFinite(t.profit) ? t.profit : 0), 0)
         .toFixed(2)
     );

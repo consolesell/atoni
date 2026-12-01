@@ -17,6 +17,7 @@ import {
   VoiceEngineState,
 } from '../lib/voiceEngine';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
 
 export interface VoiceWaveformProps {
   barCount?: number;
@@ -182,10 +183,7 @@ export const VoiceWaveformPill: React.FC<{
         size === 'sm' ? 'text-[10px]' : 'text-xs'
       }`}
     >
-      <span className="relative flex h-2 w-2">
-        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75" />
-        <span className="relative inline-flex rounded-full h-2 w-2 bg-cyan-500" />
-      </span>
+      <span className="inline-flex rounded-full h-2 w-2 bg-cyan-400" />
 
       <VoiceWaveform barCount={5} height="xs" active={true} color="cyan" />
 
@@ -193,13 +191,16 @@ export const VoiceWaveformPill: React.FC<{
 
       {onStop && (
         <button
+          type="button"
           onClick={(e) => {
             e.stopPropagation();
+            triggerHaptic('light');
             onStop();
             sound.play('toggle');
           }}
-          className="ml-0.5 p-0.5 rounded hover:bg-cyan-900/60 text-cyan-300 hover:text-white"
+          className="ml-0.5 p-1 rounded hover:bg-cyan-900/60 text-cyan-300 hover:text-white"
           title="Stop Speech"
+          aria-label="Stop speech"
         >
           <Square className="w-2.5 h-2.5 fill-current" />
         </button>
@@ -237,8 +238,8 @@ export const VoiceBroadcastBanner: React.FC<{
   };
 
   return (
-    <div className="fixed top-14 sm:top-16 left-1/2 -translate-x-1/2 z-50 w-[96vw] max-w-2xl transition-all duration-300 animate-slide-up select-none pointer-events-none">
-      <div className="pointer-events-auto bg-slate-950/95 border border-cyan-500/50 rounded-2xl shadow-2xl shadow-cyan-950/70 backdrop-blur-xl p-2.5 sm:p-3.5 flex flex-col gap-2 ring-1 ring-cyan-500/30">
+    <div className="fixed top-[calc(var(--header-height,56px)+8px)] left-1/2 -translate-x-1/2 z-50 w-[96vw] max-w-2xl transition-all duration-300 animate-slide-up select-none pointer-events-none">
+      <div className="pointer-events-auto surface-card border border-cyan-500/50 rounded-2xl shadow-2xl shadow-cyan-950/70 backdrop-blur-xl p-2.5 sm:p-3.5 flex flex-col gap-2 ring-1 ring-cyan-500/30">
         <div className="flex items-center justify-between gap-3">
           {/* Left: Persona Avatar & Talking Radar */}
           <div className="flex items-center gap-2.5 min-w-0">
@@ -246,25 +247,25 @@ export const VoiceBroadcastBanner: React.FC<{
 
             <div className="min-w-0 flex flex-col">
               <div className="flex items-center gap-1.5">
-                <span className="font-bold text-xs sm:text-sm text-slate-100 font-mono truncate">
+                <span className="font-bold text-xs sm:text-sm text-theme-primary font-mono truncate">
                   {currentPersona.name}
                 </span>
-                <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px] font-mono font-bold tracking-wider animate-pulse flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
+                <span className="px-1.5 py-0.5 rounded-md bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px] font-mono font-bold tracking-wider flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
                   VOICE ACTIVE
                 </span>
-                <span className="hidden sm:inline text-[10px] font-mono text-cyan-400 bg-cyan-950/80 px-1.5 py-0.2 rounded border border-cyan-900">
+                <span className="hidden sm:inline text-[10px] font-mono text-cyan-400 bg-cyan-950/80 px-1.5 py-0.5 rounded border border-cyan-900 tabular-nums">
                   {voiceState.rateMultiplier.toFixed(2)}x speed
                 </span>
               </div>
-              <span className="text-[10px] text-slate-400 font-mono uppercase tracking-wider truncate">
+              <span className="text-[10px] text-theme-secondary font-mono uppercase tracking-wider truncate">
                 {currentPersona.role}
               </span>
             </div>
           </div>
 
           {/* Center: Dynamic Waveform Bars */}
-          <div className="hidden sm:flex items-center px-3 py-1 bg-slate-900/90 rounded-xl border border-cyan-500/30">
+          <div className="hidden sm:flex items-center px-3 py-1 surface-muted rounded-xl border border-cyan-500/30">
             <VoiceWaveform
               barCount={14}
               height="sm"
@@ -277,8 +278,12 @@ export const VoiceBroadcastBanner: React.FC<{
           {/* Right: Quick Action Controls */}
           <div className="flex items-center gap-1.5 shrink-0">
             <button
-              onClick={handleStop}
-              className="px-2.5 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 rounded-xl font-mono text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                handleStop();
+              }}
+              className="min-h-[36px] px-2.5 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 rounded-xl font-mono text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
               title="Stop Speech"
             >
               <Square className="w-3 h-3 fill-current" />
@@ -286,18 +291,28 @@ export const VoiceBroadcastBanner: React.FC<{
             </button>
 
             <button
-              onClick={handleToggleMute}
-              className="p-1.5 bg-slate-900 hover:bg-slate-850 text-slate-300 hover:text-white border border-slate-800 rounded-xl transition-colors"
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                handleToggleMute();
+              }}
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center surface-muted hover:opacity-90 text-theme-primary border border-theme rounded-xl transition-colors"
               title={voiceState.isEnabled ? 'Mute voice engine' : 'Unmute voice engine'}
+              aria-label={voiceState.isEnabled ? 'Mute voice engine' : 'Unmute voice engine'}
             >
               {voiceState.isEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
             </button>
 
             {onOpenSettings && (
               <button
-                onClick={onOpenSettings}
-                className="p-1.5 bg-slate-900 hover:bg-slate-850 text-slate-400 hover:text-cyan-300 border border-slate-800 rounded-xl transition-colors"
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  onOpenSettings();
+                }}
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center surface-muted hover:opacity-90 text-theme-secondary hover:text-cyan-300 border border-theme rounded-xl transition-colors"
                 title="Open Voice Settings"
+                aria-label="Open voice settings"
               >
                 <Sliders className="w-3.5 h-3.5" />
               </button>
@@ -307,12 +322,12 @@ export const VoiceBroadcastBanner: React.FC<{
 
         {/* Live Spoken Transcript Ticker */}
         {voiceState.currentText && (
-          <div className="px-2.5 py-1.5 bg-slate-900/80 rounded-xl border border-slate-800 flex items-center gap-2">
+          <div className="px-2.5 py-1.5 surface-muted rounded-xl border border-theme flex items-center gap-2">
             <div className="sm:hidden">
               <VoiceWaveform barCount={6} height="xs" color="cyan" active={true} />
             </div>
-            <Radio className="w-3 h-3 text-cyan-400 shrink-0 hidden sm:block animate-pulse" />
-            <p className="text-[11px] font-sans text-slate-200 line-clamp-1 italic tracking-normal flex-1">
+            <Radio className="w-3 h-3 text-cyan-400 shrink-0 hidden sm:block" />
+            <p className="text-[11px] font-sans text-theme-primary line-clamp-1 italic tracking-normal flex-1">
               "{voiceState.currentText}"
             </p>
           </div>

@@ -1,25 +1,17 @@
-import React, { useState } from 'react';
-import {
-  X,
-  Sliders,
-  ShieldCheck,
-  CheckCircle2,
-  DollarSign,
-  TrendingDown,
-  Layers,
-  Sparkles,
-  AlertTriangle,
-  RotateCcw,
-} from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Sliders, ShieldCheck, Layers, Sparkles } from 'lucide-react';
 import { AutonomyPreset } from '../types/autonomy';
 import { DERIV_SYMBOLS } from '../lib/derivSymbols';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
+import { formatMoney } from '../lib/currency';
 
 interface AutonomyConfigModalProps {
   isOpen: boolean;
   onClose: () => void;
   preset: AutonomyPreset;
   onSavePreset: (updated: AutonomyPreset) => void;
+  currency?: string;
 }
 
 export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
@@ -27,25 +19,49 @@ export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
   onClose,
   preset,
   onSavePreset,
+  currency = 'USD',
 }) => {
   const [maxStake, setMaxStake] = useState<number>(preset.risk.maxStake);
   const [sessionDrawdownCap, setSessionDrawdownCap] = useState<number>(preset.risk.sessionDrawdownCap);
   const [maxExposure, setMaxExposure] = useState<number>(preset.risk.maxExposure);
-  const [maxConsecutiveLosses, setMaxConsecutiveLosses] = useState<number>(preset.risk.maxConsecutiveLosses);
-  const [sizingMode, setSizingMode] = useState<AutonomyPreset['risk']['sizingMode']>(preset.risk.sizingMode);
+  const [maxConsecutiveLosses, setMaxConsecutiveLosses] = useState<number>(
+    preset.risk.maxConsecutiveLosses
+  );
+  const [sizingMode, setSizingMode] = useState<AutonomyPreset['risk']['sizingMode']>(
+    preset.risk.sizingMode
+  );
   const [allowedSymbols, setAllowedSymbols] = useState<string[]>([...preset.allowedSymbols]);
-  const [rotationCooldownSeconds, setRotationCooldownSeconds] = useState<number>(preset.rotationCooldownSeconds ?? 60);
-  const [minScoreImprovement, setMinScoreImprovement] = useState<number>(preset.minScoreImprovement ?? 10);
-  const [maxRotationsPerSession, setMaxRotationsPerSession] = useState<number>(preset.maxRotationsPerSession ?? 8);
+  const [rotationCooldownSeconds, setRotationCooldownSeconds] = useState<number>(
+    preset.rotationCooldownSeconds ?? 60
+  );
+  const [minScoreImprovement, setMinScoreImprovement] = useState<number>(
+    preset.minScoreImprovement ?? 10
+  );
+  const [maxRotationsPerSession, setMaxRotationsPerSession] = useState<number>(
+    preset.maxRotationsPerSession ?? 8
+  );
   const [strategyProfile, setStrategyProfile] = useState<string>(preset.strategyProfile);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
   const toggleSymbol = (sym: string) => {
+    triggerHaptic('selection');
     sound.play('click');
     setAllowedSymbols((prev) => {
       if (prev.includes(sym)) {
-        if (prev.length <= 1) return prev; // Keep at least one
+        if (prev.length <= 1) return prev;
         return prev.filter((s) => s !== sym);
       }
       return [...prev, sym];
@@ -53,13 +69,14 @@ export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
   };
 
   const handleSave = () => {
+    triggerHaptic('success');
     sound.play('click');
     const updatedPreset: AutonomyPreset = {
       ...preset,
       risk: {
-        maxStake: Math.max(0.5, maxStake),
+        maxStake: Math.max(0.35, maxStake),
         sessionDrawdownCap: Math.max(1, Math.min(25, sessionDrawdownCap)),
-        maxExposure: Math.max(2, maxExposure),
+        maxExposure: Math.max(1, maxExposure),
         maxConsecutiveLosses: Math.max(1, maxConsecutiveLosses),
         sizingMode,
       },
@@ -74,74 +91,81 @@ export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl bg-slate-900 border border-slate-800 shadow-2xl rounded-2xl flex flex-col text-slate-100 overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fadeIn"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Autonomous Operating Bounds"
+    >
+      <div
+        className="relative w-full max-w-2xl surface-card border border-theme shadow-2xl rounded-2xl flex flex-col text-theme-primary overflow-hidden max-h-[90vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-cyan-500/10 border border-cyan-500/30 rounded-xl text-cyan-400">
+        <div className="p-4 border-b border-theme flex items-center justify-between surface-elevated gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2.5 bg-cyan-500/15 border border-cyan-500/30 rounded-xl text-cyan-400 shrink-0">
               <Sliders className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-100 font-sans">Autonomous Operating Bounds</h2>
-                <span className="px-2 py-0.5 text-[10px] font-mono bg-cyan-950/80 border border-cyan-500/30 text-cyan-300 rounded-md">
-                  Human Authority Enforced
-                </span>
-              </div>
-              <p className="text-xs text-slate-400 font-mono">
-                Set non-negotiable risk ceilings and rotation universe. SBAgent auto-fills mathematical execution inside these bounds.
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-theme-primary font-sans truncate">
+                Autonomous Operating Bounds
+              </h2>
+              <p className="text-xs text-theme-muted font-mono truncate">
+                Set non-negotiable risk ceilings &amp; rotation universe
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={() => {
+              triggerHaptic('light');
               sound.play('click');
               onClose();
             }}
-            className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition-colors"
+            aria-label="Close Autonomous Configuration"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-theme-secondary hover:text-theme-primary surface-muted border border-theme rounded-xl transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Form Body */}
-        <div className="p-5 overflow-y-auto max-h-[72vh] space-y-5 text-xs font-mono">
-          {/* Section 1: Non-Negotiable Risk Ceilings */}
-          <div className="space-y-3 p-4 bg-slate-950/60 border border-slate-800/80 rounded-xl">
-            <div className="flex items-center gap-2 text-slate-200 font-bold uppercase text-[11px] tracking-wider">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>1. Capital & Risk Ceilings</span>
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-5 text-xs font-mono">
+          {/* Section 1 */}
+          <div className="space-y-3 p-4 surface-muted border border-theme rounded-xl">
+            <div className="flex items-center gap-2 text-theme-primary font-bold uppercase text-[11px] tracking-wider">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>1. Capital &amp; Risk Ceilings</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
-              {/* Max Stake Ceiling */}
               <div>
-                <label className="text-slate-400 text-[10px] block mb-1">
-                  MAX STAKE CEILING ($ USD)
+                <label className="text-theme-muted text-[10px] block mb-1">
+                  MAX STAKE CEILING ({currency})
                 </label>
                 <div className="relative">
                   <input
                     type="number"
-                    min="0.5"
-                    max="50"
-                    step="0.5"
+                    min="0.35"
+                    max="100"
+                    step="0.05"
                     value={maxStake}
-                    onChange={(e) => setMaxStake(parseFloat(e.target.value) || 0.5)}
-                    className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-bold focus:border-cyan-500 focus:outline-none"
+                    onChange={(e) => setMaxStake(parseFloat(e.target.value) || 0.35)}
+                    className="w-full min-h-[44px] surface-card border border-theme rounded-lg px-3 py-2 text-theme-primary font-bold tabular-nums focus:border-cyan-500 focus:outline-none"
                   />
-                  <span className="absolute right-3 top-2 text-[10px] text-slate-500">MAX</span>
+                  <span className="absolute right-3 top-3 text-[10px] text-theme-muted">MAX</span>
                 </div>
-                <span className="text-[9px] text-slate-500 block mt-0.5">
+                <span className="text-[10px] text-theme-muted block mt-1">
                   Half-Kelly stake will never exceed this cap.
                 </span>
               </div>
 
-              {/* Session Drawdown Circuit Breaker */}
               <div>
-                <label className="text-slate-400 text-[10px] block mb-1">
-                  SESSION DRAWDOWN CAP (% CEILING)
+                <label className="text-theme-muted text-[10px] block mb-1">
+                  SESSION DRAWDOWN CAP (%)
                 </label>
                 <div className="relative">
                   <input
@@ -151,38 +175,36 @@ export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
                     step="0.5"
                     value={sessionDrawdownCap}
                     onChange={(e) => setSessionDrawdownCap(parseFloat(e.target.value) || 1)}
-                    className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-rose-400 font-bold focus:border-cyan-500 focus:outline-none"
+                    className="w-full min-h-[44px] surface-card border border-theme rounded-lg px-3 py-2 text-rose-400 font-bold tabular-nums focus:border-cyan-500 focus:outline-none"
                   />
-                  <span className="absolute right-3 top-2 text-[10px] text-rose-400/80">% DD</span>
+                  <span className="absolute right-3 top-3 text-[10px] text-rose-400/80">% DD</span>
                 </div>
-                <span className="text-[9px] text-slate-500 block mt-0.5">
-                  Autonomous loop instantly severs if session drawdown hits this level.
+                <span className="text-[10px] text-theme-muted block mt-1">
+                  Autonomous loop halts immediately if drawdown hits this level.
                 </span>
               </div>
 
-              {/* Total Open Exposure Cap */}
               <div>
-                <label className="text-slate-400 text-[10px] block mb-1">
-                  MAX OPEN PORTFOLIO EXPOSURE ($ USD)
+                <label className="text-theme-muted text-[10px] block mb-1">
+                  MAX OPEN EXPOSURE ({currency})
                 </label>
                 <input
                   type="number"
-                  min="2"
-                  max="100"
+                  min="1"
+                  max="500"
                   step="1"
                   value={maxExposure}
-                  onChange={(e) => setMaxExposure(parseFloat(e.target.value) || 2)}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-bold focus:border-cyan-500 focus:outline-none"
+                  onChange={(e) => setMaxExposure(parseFloat(e.target.value) || 1)}
+                  className="w-full min-h-[44px] surface-card border border-theme rounded-lg px-3 py-2 text-theme-primary font-bold tabular-nums focus:border-cyan-500 focus:outline-none"
                 />
-                <span className="text-[9px] text-slate-500 block mt-0.5">
-                  Combined active contract amount cap across all open positions.
+                <span className="text-[10px] text-theme-muted block mt-1">
+                  Combined active contract cap across open positions.
                 </span>
               </div>
 
-              {/* Max Consecutive Losses */}
               <div>
-                <label className="text-slate-400 text-[10px] block mb-1">
-                  CONSECUTIVE LOSS COOLDOWN LIMIT
+                <label className="text-theme-muted text-[10px] block mb-1">
+                  CONSECUTIVE LOSS COOLDOWN
                 </label>
                 <input
                   type="number"
@@ -191,53 +213,53 @@ export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
                   step="1"
                   value={maxConsecutiveLosses}
                   onChange={(e) => setMaxConsecutiveLosses(parseInt(e.target.value, 10) || 1)}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-bold focus:border-cyan-500 focus:outline-none"
+                  className="w-full min-h-[44px] surface-card border border-theme rounded-lg px-3 py-2 text-theme-primary font-bold tabular-nums focus:border-cyan-500 focus:outline-none"
                 />
-                <span className="text-[9px] text-slate-500 block mt-0.5">
-                  Enforces cooling HOLD period upon consecutive losses.
+                <span className="text-[10px] text-theme-muted block mt-1">
+                  Enforces HOLD cooldown upon consecutive losses.
                 </span>
               </div>
             </div>
 
-            {/* Position Sizing Mode */}
-            <div className="pt-2 border-t border-slate-900">
-              <label className="text-slate-400 text-[10px] block mb-1.5">
+            <div className="pt-2 border-t border-theme">
+              <label className="text-theme-muted text-[10px] block mb-1.5">
                 POSITION SIZING ALGORITHM
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {[
                   { id: 'HALF_KELLY', label: 'Half-Kelly (Optimal)', sub: 'Default' },
                   { id: 'CONSERVATIVE_KELLY', label: 'Conservative (0.25x)', sub: 'Low Vol' },
-                  { id: 'BASE_FLAT', label: 'Flat Minimum ($1.00)', sub: 'Fixed' },
+                  { id: 'BASE_FLAT', label: `Flat (${formatMoney(1, currency)})`, sub: 'Fixed' },
                 ].map((mode) => (
                   <button
                     key={mode.id}
                     type="button"
-                    onClick={() => setSizingMode(mode.id as any)}
-                    className={`p-2 rounded-lg border text-left transition-all ${
+                    onClick={() => {
+                      setSizingMode(mode.id as AutonomyPreset['risk']['sizingMode']);
+                      triggerHaptic('selection');
+                    }}
+                    className={`min-h-[48px] p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
                       sizingMode === mode.id
                         ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/60 font-bold'
-                        : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                        : 'surface-card text-theme-muted border-theme hover:text-theme-primary'
                     }`}
                   >
                     <div className="text-[11px] truncate">{mode.label}</div>
-                    <div className="text-[9px] text-slate-500">{mode.sub}</div>
+                    <div className="text-[9px] text-theme-muted">{mode.sub}</div>
                   </button>
                 ))}
               </div>
             </div>
           </div>
 
-          {/* Section 2: Allowed Rotation Symbols */}
-          <div className="space-y-3 p-4 bg-slate-950/60 border border-slate-800/80 rounded-xl">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-slate-200 font-bold uppercase text-[11px] tracking-wider">
-                <Layers className="w-4 h-4 text-cyan-400" />
-                <span>2. Permitted Market Universe ({allowedSymbols.length} Selected)</span>
+          {/* Section 2 */}
+          <div className="space-y-3 p-4 surface-muted border border-theme rounded-xl">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-theme-primary font-bold uppercase text-[11px] tracking-wider">
+                <Layers className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span>2. Permitted Market Universe ({allowedSymbols.length})</span>
               </div>
-              <span className="text-[10px] text-slate-500">
-                SBAgent only rotates within this list
-              </span>
+              <span className="text-[10px] text-theme-muted">SBAgent rotates within this list</span>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1">
@@ -248,16 +270,16 @@ export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
                     key={sym.symbol}
                     type="button"
                     onClick={() => toggleSymbol(sym.symbol)}
-                    className={`px-2 py-1.5 rounded-lg border text-left flex items-center justify-between transition-all ${
+                    className={`min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between transition-all cursor-pointer ${
                       isSelected
                         ? 'bg-cyan-500/15 border-cyan-500/50 text-cyan-300 font-bold'
-                        : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                        : 'surface-card border-theme text-theme-muted hover:text-theme-primary'
                     }`}
                   >
-                    <span className="text-[10px]">{sym.symbol}</span>
+                    <span className="text-[11px]">{sym.symbol}</span>
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
-                        isSelected ? 'bg-cyan-400' : 'bg-slate-700'
+                        isSelected ? 'bg-cyan-400' : 'bg-slate-600'
                       }`}
                     />
                   </button>
@@ -265,10 +287,9 @@ export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
               })}
             </div>
 
-            {/* ASIRE Rotation Bounds */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-900">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-theme">
               <div>
-                <label className="text-slate-400 text-[10px] block mb-1">
+                <label className="text-theme-muted text-[10px] block mb-1">
                   ROTATION COOLDOWN (SEC)
                 </label>
                 <input
@@ -278,13 +299,11 @@ export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
                   step="5"
                   value={rotationCooldownSeconds}
                   onChange={(e) => setRotationCooldownSeconds(parseInt(e.target.value, 10) || 60)}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-cyan-300 font-bold focus:border-cyan-500 focus:outline-none"
+                  className="w-full min-h-[42px] surface-card border border-theme rounded-lg px-2.5 py-1.5 text-cyan-400 font-bold tabular-nums focus:border-cyan-500 focus:outline-none"
                 />
               </div>
               <div>
-                <label className="text-slate-400 text-[10px] block mb-1">
-                  MIN SCORE DELTA (PTS)
-                </label>
+                <label className="text-theme-muted text-[10px] block mb-1">MIN SCORE DELTA (PTS)</label>
                 <input
                   type="number"
                   min="2"
@@ -292,13 +311,11 @@ export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
                   step="1"
                   value={minScoreImprovement}
                   onChange={(e) => setMinScoreImprovement(parseFloat(e.target.value) || 10)}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-cyan-300 font-bold focus:border-cyan-500 focus:outline-none"
+                  className="w-full min-h-[42px] surface-card border border-theme rounded-lg px-2.5 py-1.5 text-cyan-400 font-bold tabular-nums focus:border-cyan-500 focus:outline-none"
                 />
               </div>
               <div>
-                <label className="text-slate-400 text-[10px] block mb-1">
-                  MAX ROTATIONS / SESSION
-                </label>
+                <label className="text-theme-muted text-[10px] block mb-1">MAX ROTATIONS / SESSION</label>
                 <input
                   type="number"
                   min="1"
@@ -306,48 +323,48 @@ export const AutonomyConfigModal: React.FC<AutonomyConfigModalProps> = ({
                   step="1"
                   value={maxRotationsPerSession}
                   onChange={(e) => setMaxRotationsPerSession(parseInt(e.target.value, 10) || 8)}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-cyan-300 font-bold focus:border-cyan-500 focus:outline-none"
+                  className="w-full min-h-[42px] surface-card border border-theme rounded-lg px-2.5 py-1.5 text-cyan-400 font-bold tabular-nums focus:border-cyan-500 focus:outline-none"
                 />
               </div>
             </div>
           </div>
 
-          {/* Section 3: Strategy Profile */}
-          <div className="space-y-2 p-4 bg-slate-950/60 border border-slate-800/80 rounded-xl">
-            <div className="flex items-center gap-2 text-slate-200 font-bold uppercase text-[11px] tracking-wider">
-              <Sparkles className="w-4 h-4 text-purple-400" />
+          {/* Section 3 */}
+          <div className="space-y-2 p-4 surface-muted border border-theme rounded-xl">
+            <div className="flex items-center gap-2 text-theme-primary font-bold uppercase text-[11px] tracking-wider">
+              <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />
               <span>3. Strategy Document Governance</span>
             </div>
-            <div className="flex items-center gap-3">
-              <select
-                value={strategyProfile}
-                onChange={(e) => setStrategyProfile(e.target.value)}
-                className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-slate-200 text-xs font-mono focus:border-cyan-500 focus:outline-none flex-1"
-              >
-                <option value="sbagent.md-v4.1">sbagent.md (Active Core 4.1 Production)</option>
-                <option value="sbagent.md-experimental">sbagent.md (Experimental Adaptive Squeeze)</option>
-              </select>
-            </div>
+            <select
+              value={strategyProfile}
+              onChange={(e) => setStrategyProfile(e.target.value)}
+              className="w-full min-h-[44px] surface-card border border-theme rounded-lg px-3 py-2 text-theme-primary text-xs font-mono focus:border-cyan-500 focus:outline-none"
+            >
+              <option value="sbagent.md-v4.1">sbagent.md (Active Core 4.1 Production)</option>
+              <option value="sbagent.md-experimental">sbagent.md (Experimental Adaptive Squeeze)</option>
+            </select>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-slate-950/90 border-t border-slate-800 flex items-center justify-between font-mono">
-          <span className="text-[11px] text-slate-400">
-            Saving arm the preset. Autonomy starts only when operator triggers "Run autonomously".
+        <div className="p-4 surface-elevated border-t border-theme flex flex-wrap items-center justify-between gap-2 font-mono pb-safe">
+          <span className="text-[11px] text-theme-muted">
+            Saving arms the preset. Autonomy starts only on explicit trigger.
           </span>
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={onClose}
-              className="px-3 py-1.5 rounded-xl border border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200 text-xs transition-colors"
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-theme surface-muted text-theme-secondary hover:text-theme-primary text-xs transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
+              type="button"
               onClick={handleSave}
-              className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-bold text-xs shadow-md shadow-cyan-500/20 transition-all"
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-bold text-xs shadow-md transition-all cursor-pointer"
             >
-              Save & Arm
+              Save &amp; Arm
             </button>
           </div>
         </div>

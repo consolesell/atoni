@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Play,
@@ -16,6 +16,8 @@ import {
 import { runHistoricalBacktest, BacktestResult } from '../lib/backtesterEngine';
 import { downloadTradesCSV } from '../features/journal/journalUtils';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
+import { formatMoney, formatSignedMoney } from '../lib/currency';
 import { useAgentStore } from '../features/agents/agentStore';
 
 interface BacktestModalProps {
@@ -39,6 +41,17 @@ export const BacktestModal: React.FC<BacktestModalProps> = ({
     runHistoricalBacktest({ symbol: defaultSymbol, initialBalance: 100, sizingMode: 'KELLY_HALF' })
   );
   const [appliedFeedback, setAppliedFeedback] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -103,11 +116,11 @@ export const BacktestModal: React.FC<BacktestModalProps> = ({
     const fillColor = isProfitable ? 'rgba(16, 185, 129, 0.12)' : 'rgba(244, 63, 94, 0.12)';
 
     return (
-      <div className="relative w-full bg-slate-950/80 rounded-xl p-3 border border-slate-800">
-        <div className="flex items-center justify-between text-xs text-slate-400 mb-2 font-mono">
-          <span>Initial: ${result.initialBalance.toFixed(2)}</span>
+      <div className="relative w-full surface-muted rounded-xl p-3 border border-theme">
+        <div className="flex items-center justify-between text-xs text-theme-secondary mb-2 font-mono tabular-nums">
+          <span>Initial: {formatMoney(result.initialBalance, 'USD')}</span>
           <span className={isProfitable ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-            Final: ${result.finalBalance.toFixed(2)} ({result.returnPercent > 0 ? '+' : ''}
+            Final: {formatMoney(result.finalBalance, 'USD')} ({result.returnPercent > 0 ? '+' : ''}
             {result.returnPercent}%)
           </span>
         </div>
@@ -135,29 +148,44 @@ export const BacktestModal: React.FC<BacktestModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in">
-      <div className="relative w-full max-w-4xl max-h-[92vh] overflow-y-auto bg-slate-900 border border-slate-800 shadow-2xl rounded-2xl p-5 text-slate-100 flex flex-col gap-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="backtest-modal-title"
+    >
+      <div className="relative w-full max-w-4xl max-h-[92vh] overflow-y-auto surface-card border border-theme shadow-2xl rounded-2xl p-4 sm:p-5 text-theme-primary flex flex-col gap-4">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="flex items-center justify-between border-b border-theme pb-3">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-xl bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
               <Zap className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base sm:text-lg font-bold">Historical Tick Replay & Backtester</h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 id="backtest-modal-title" className="text-base sm:text-lg font-bold text-theme-primary">
+                  Historical Tick Replay &amp; Backtester
+                </h2>
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
                   Full Stack
                 </span>
               </div>
-              <p className="text-xs text-slate-400">
-                Replays Deriv synthetic tick data through Multi-Agent Committee, Sniper Confluence & Half-Kelly Sizing
+              <p className="text-xs text-theme-secondary">
+                Replays Deriv synthetic tick data through Multi-Agent Committee, Sniper Confluence &amp; Half-Kelly Sizing
               </p>
             </div>
           </div>
           <button
-            onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              onClose();
+            }}
+            aria-label="Close backtester modal"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-theme-secondary hover:text-theme-primary hover:bg-slate-800/60 rounded-lg transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -322,23 +350,29 @@ export const BacktestModal: React.FC<BacktestModalProps> = ({
         )}
 
         {/* Footer Actions */}
-        <div className="flex items-center justify-between border-t border-slate-800 pt-3 text-xs">
+        <div className="flex items-center justify-between border-t border-theme pt-3 text-xs">
           <button
+            type="button"
             onClick={() => {
+              triggerHaptic('light');
               if (result && result.trades.length > 0) {
                 downloadTradesCSV(result.trades, `backtest_${selectedSymbol}`);
                 sound.play('win');
               }
             }}
-            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg flex items-center gap-1.5 font-medium transition-colors"
+            className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 surface-elevated hover:opacity-90 text-theme-primary border border-theme rounded-lg flex items-center gap-1.5 font-medium transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export Simulation Trades (CSV)</span>
           </button>
 
           <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg font-medium transition-colors"
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              onClose();
+            }}
+            className="min-h-[44px] sm:min-h-[36px] px-4 py-1.5 surface-elevated hover:opacity-90 text-theme-primary border border-theme rounded-lg font-medium transition-colors"
           >
             Close
           </button>

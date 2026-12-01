@@ -111,15 +111,23 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       root.classList.add('light');
     }
 
-    // Set dynamic CSS properties
+    // Set dynamic CSS properties across all 6 themes
+    const isLight = !activeTheme.isDark;
+    const textMuted = isLight ? '#64748b' : activeTheme.textMuted;
     root.style.setProperty('--app-bg', activeTheme.bgApp);
+    root.style.setProperty('--app-surface', activeTheme.bgCard);
+    root.style.setProperty('--app-surface-elevated', activeTheme.bgCardHover);
+    root.style.setProperty('--app-surface-muted', isLight ? '#e2e8f0' : activeTheme.bgApp);
     root.style.setProperty('--app-card', activeTheme.bgCard);
     root.style.setProperty('--app-card-hover', activeTheme.bgCardHover);
     root.style.setProperty('--app-border', activeTheme.borderColor);
     root.style.setProperty('--app-border-accent', activeTheme.borderAccent);
     root.style.setProperty('--app-accent', accentColor);
+    root.style.setProperty('--app-accent-soft', activeTheme.pillBg);
+    root.style.setProperty('--app-glow', activeTheme.glowColor);
     root.style.setProperty('--app-text-primary', activeTheme.textPrimary);
     root.style.setProperty('--app-text-secondary', activeTheme.textSecondary);
+    root.style.setProperty('--app-text-muted', textMuted);
     root.style.setProperty('--app-call-btn', activeTheme.callButtonBg);
     root.style.setProperty('--app-put-btn', activeTheme.putButtonBg);
 

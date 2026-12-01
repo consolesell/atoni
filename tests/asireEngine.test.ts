@@ -666,3 +666,159 @@ test('K6. Out-of-sample learning & trade settlement attribution track post-rotat
   assert.equal(recs[0].tradeId, '99001');
   assert.equal(recs[0].contractOutcome, 'WIN');
 });
+
+test('K7. Broker timestamp separation rejects stale broker feeds even when local receipt is recent, and tracks ASIREScanMetrics', () => {
+  const { configManager, autonomy, memory, storage } = setupAutonomousTestEnv([
+    '1HZ10V', '1HZ25V', '1HZ50V', '1HZ75V', '1HZ100V', 'R_10', 'R_25', 'R_50', 'R_75', 'R_100',
+  ]);
+  const now = Date.now();
+  const freshEndSec = Math.floor(now / 1000);
+  const staleEndSec = freshEndSec - 300; // 5 min stale broker quote
+
+  const c10 = buildTrendCandles(40, { direction: 1, stepPct: 0.0025, endEpochSec: freshEndSec });
+  const c25 = buildTrendCandles(40, { direction: 1, stepPct: 0.0035, endEpochSec: staleEndSec });
+
+  const engine = new SymbolIntelligenceEngine({
+    autonomy,
+    configManager,
+    memory,
+    storage,
+    broker: createBrokerVerifierStub({ '1HZ10V': c10, R_25: c25 }),
+  });
+
+  const { candidates } = engine.evaluateUniverse({
+    activeSymbol: '1HZ10V',
+    now,
+    feeds: {
+      '1HZ10V': {
+        symbol: '1HZ10V',
+        candles: c10,
+        brokerTickTimestamp: now - 2000,
+        localTickReceiptTimestamp: now,
+        latestCandleTimestamp: freshEndSec * 1000,
+        lastSuccessfulFetchAt: now,
+        dataSourceAvailable: true,
+        brokerAvailable: true,
+        connectionHealthy: true,
+      },
+      R_25: {
+        symbol: 'R_25',
+        candles: c25,
+        brokerTickTimestamp: staleEndSec * 1000,
+        localTickReceiptTimestamp: now, // Fresh local fetch receipt MUST NOT mask stale broker tick!
+        latestCandleTimestamp: staleEndSec * 1000,
+        lastSuccessfulFetchAt: now,
+        dataSourceAvailable: true,
+        brokerAvailable: true,
+        connectionHealthy: true,
+      },
+    },
+  });
+
+  const eval10 = candidates.find((c) => c.symbol === '1HZ10V')!;
+  assert.equal(eval10.eligible, true);
+
+  const evalR25 = candidates.find((c) => c.symbol === 'R_25')!;
+  assert.equal(evalR25.eligible, false);
+  assert.equal(evalR25.eligibilityStatus, 'STALE_DATA');
+  assert.ok(evalR25.rejectionCodes?.includes('STALE_TICK') || evalR25.rejectionCodes?.includes('STALE_CANDLES'));
+
+  engine.updateScanMetrics({
+    totalUniverse: 10,
+    batchSize: 6,
+    scannedCount: 9,
+    eligibleCount: 8,
+    skippedCount: 4,
+    failedCount: 1,
+    durationMs: 120,
+    batchIndex: 5,
+    batchCount: 2,
+    completedAt: now,
+    errors: ['R_75: timeout'],
+  });
+  const snap = engine.getSnapshot();
+  assert.equal(snap.lastScanMetrics?.totalUniverse, 10);
+  assert.equal(snap.lastScanMetrics?.batchIndex, 5);
+  assert.equal(snap.lastScanMetrics?.scannedCount, 9);
+  assert.equal(snap.lastScanMetrics?.eligibleCount, 8);
+});
+
+test('K8. Atomic commit rollback preserves previous activeSymbol and prevents session rotation count increment', async () => {
+  const { configManager, autonomy, memory, storage } = setupAutonomousTestEnv(['1HZ10V', 'R_25']);
+  const c10 = buildTrendCandles(40, { direction: 0 });
+  const c25 = buildTrendCandles(40, { direction: 1, stepPct: 0.003 });
+
+  const engine = new SymbolIntelligenceEngine({
+    autonomy,
+    configManager,
+    memory,
+    storage,
+    broker: createBrokerVerifierStub({ '1HZ10V': c10, R_25: c25 }),
+  });
+
+  const failedCommit = await engine.requestAutonomousRotation({
+    source: 'SCANNER',
+    targetSymbol: 'R_25',
+    candlesBySymbol: { '1HZ10V': c10, R_25: c25 },
+    onCommitSymbol: async () => ({ ok: false, reason: 'Chart subscription rejected symbol switch' }),
+  });
+
+  assert.equal(failedCommit.switched, false);
+  assert.equal(failedCommit.rolledBack, true);
+  assert.equal(engine.getActiveSymbol(), '1HZ10V');
+  assert.equal(engine.getTransitionState(), 'IDLE');
+  assert.equal(engine.getSnapshot().rotationsThisSession, 0);
+  assert.ok(engine.getSnapshot().telemetry.rotationRollbacks >= 1);
+});
+
+test('K9. Learning attribution deduplicates repeated contract_id settlement calls and tracks rotationId', async () => {
+  const { configManager, autonomy, memory, storage } = setupAutonomousTestEnv(['1HZ10V', 'R_25']);
+  const c10 = buildTrendCandles(40, { direction: 0 });
+  const c25 = buildTrendCandles(40, { direction: 1, stepPct: 0.003 });
+
+  const engine = new SymbolIntelligenceEngine({
+    autonomy,
+    configManager,
+    memory,
+    storage,
+    broker: createBrokerVerifierStub({ '1HZ10V': c10, R_25: c25 }),
+  });
+
+  const switched = await engine.requestAutonomousRotation({
+    source: 'SCANNER',
+    targetSymbol: 'R_25',
+    candlesBySymbol: { '1HZ10V': c10, R_25: c25 },
+  });
+  assert.equal(switched.switched, true);
+  assert.ok(switched.rotationId);
+
+  const dupSettlement: TradeRecord = {
+    id: '5500123',
+    contract_id: 5500123,
+    rotationId: switched.rotationId,
+    timestamp: new Date(Date.now() + 500).toISOString(),
+    mode: 'DEMO',
+    symbol: 'R_25',
+    amount: 4,
+    decision: 'CALL',
+    result: 'SOLD',
+    earlyExited: true,
+    profit: 2.5,
+    payout: 7.8,
+    entryPrice: 1005.1,
+    confidence: 0.8,
+    agent: 'ASIRE_SCANNER',
+    regime: 'UPTREND',
+    duration: 3,
+    durationUnit: 'minutes',
+  };
+
+  engine.recordTradeSettlement(dupSettlement);
+  engine.recordTradeSettlement({ ...dupSettlement, profit: 2.6 });
+
+  const snap = engine.getSnapshot();
+  assert.equal(snap.learningSummary.followedTrades, 1);
+  assert.equal(snap.learningSummary.winRateAfterRotation, 100);
+  assert.equal(snap.learningSummary.netPnLAfterRotation, 2.5);
+});
+

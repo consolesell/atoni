@@ -324,7 +324,16 @@ export interface TradeRecord {
   symbol: string;
   amount: number;
   decision: 'BUY' | 'SELL' | 'CALL' | 'PUT' | 'STRONG BUY' | 'STRONG SELL' | string;
-  result: 'WIN' | 'LOSS' | 'PENDING' | 'SOLD';
+  result:
+    | 'WIN'
+    | 'LOSS'
+    | 'PENDING'
+    | 'SOLD'
+    | 'OPEN'
+    | 'WON'
+    | 'LOST'
+    | 'CANCELLED'
+    | 'FAILED';
   profit: number;
   payout?: number;
   confidence: number;
@@ -350,7 +359,11 @@ export interface TradeRecord {
   isSniperTrade?: boolean;
   confluenceScore?: number;
   entryPrice: number;
+  entrySpot?: number;
   exitPrice?: number;
+  exitSpot?: number;
+  sellPrice?: number;
+  sellTransactionId?: string | number;
   targetPrice?: number;
   stopPrice?: number;
   exitReason?: string;
@@ -387,6 +400,16 @@ export interface TradeRecord {
   aiCritique?: AICritiqueResult | null;
   strategyVersion?: string;
   executionSource?: ExecutionSource;
+  rotationId?: string;
+  sessionId?: string;
+  accountId?: string;
+  settlementSource?: 'POC' | 'SELL' | 'STATEMENT' | 'PORTFOLIO' | 'RECONCILIATION' | string;
+  syncStatus?: SyncStatus;
+  settledAt?: number;
+  lastUpdatedAt?: number;
+  earlyExitAttempted?: boolean;
+  earlyExitFailedReason?: string;
+  isSynthetic?: boolean;
   earlyExitDecision?: EarlyExitDecision;
   earlyExitReason?: string;
   earlyExitPolicyTriggered?: string;
@@ -744,6 +767,8 @@ export interface ExecutionRequest {
   agent?: string;
   regime?: string;
   strategyVersion?: string;
+  rotationId?: string;
+  sessionId?: string;
   reasoning?: string;
   isSniperTrade?: boolean;
   confluenceScore?: number;
@@ -1038,12 +1063,52 @@ export interface SymbolQuarantineState {
   reason?: string;
 }
 
+export type SymbolRejectionCode =
+  | 'STALE_TICK'
+  | 'STALE_CANDLES'
+  | 'INSUFFICIENT_HISTORY'
+  | 'BROKER_UNAVAILABLE'
+  | 'INVALID_MARKET_DATA'
+  | 'CONTRACT_UNSUPPORTED'
+  | 'DISALLOWED_UNIVERSE'
+  | 'QUARANTINED'
+  | 'UNVERIFIED';
+
+export interface ASIREScanMetrics {
+  totalUniverse: number;
+  batchSize: number;
+  scannedCount: number;
+  eligibleCount: number;
+  skippedCount: number;
+  failedCount: number;
+  durationMs: number;
+  batchIndex: number;
+  batchCount: number;
+  completedAt: number;
+  errors: string[];
+}
+
+export interface ASIRETelemetry {
+  rotationAttempts: number;
+  rotationCommits: number;
+  rotationFailures: number;
+  rotationRollbacks: number;
+}
+
 export interface SymbolMarketSnapshot {
   symbol: string;
   displayName: string;
   latestPrice: number;
   tickTimestamp: number;
   candleTimestamp: number;
+  brokerTickTimestamp?: number;
+  localTickReceiptTimestamp?: number;
+  latestCandleTimestamp?: number;
+  candleComplete?: boolean;
+  lastSuccessfulFetchAt?: number;
+  dataSourceAvailable?: boolean;
+  rejectionCodes?: SymbolRejectionCode[];
+  intendedContractType?: 'CALL' | 'PUT';
   candleCount: number;
   dataFreshnessMs: number;
   isDataFresh: boolean;
@@ -1080,6 +1145,7 @@ export interface SymbolCandidateEvaluation {
   eligibilityStatus: SymbolEligibilityStatus;
   eligible: boolean;
   rejectionReasons: string[];
+  rejectionCodes?: SymbolRejectionCode[];
   ranking: SymbolRankingBreakdown;
   overallScore: number; // 0..100
   recommendedAction: 'BUY' | 'SELL' | 'HOLD';
@@ -1113,6 +1179,8 @@ export interface RotationDecisionResult {
 
 export interface RotationLearningRecord {
   id: string;
+  rotationId?: string;
+  sessionId?: string;
   timestamp: number;
   source: RotationRequestSource;
   previousSymbol: string;
@@ -1127,7 +1195,8 @@ export interface RotationLearningRecord {
   confidence: number;
   followedByTrade: boolean;
   tradeId?: string;
-  contractOutcome?: 'WIN' | 'LOSS' | 'SOLD' | null;
+  contractId?: string | number;
+  contractOutcome?: TradeRecord['result'] | null;
   actualHoldingMs?: number;
   pnl?: number;
   outcomeDelta?: number;
@@ -1156,6 +1225,7 @@ export interface ASIRESnapshot {
   transitionState: RotationTransitionState;
   pendingTargetSymbol: string | null;
   activeSymbol: string;
+  activeRotationId?: string | null;
   lastDecision: RotationDecisionResult | null;
   candidates: SymbolCandidateEvaluation[];
   quarantinedSymbols: Record<string, SymbolQuarantineState>;
@@ -1165,6 +1235,8 @@ export interface ASIRESnapshot {
   lastRotationReason: string | null;
   lastEvaluatedAt: number;
   policy: ASIREPolicyConfig;
+  telemetry?: ASIRETelemetry;
+  lastScanMetrics?: ASIREScanMetrics | null;
   learningSummary: {
     totalRotations: number;
     followedTrades: number;

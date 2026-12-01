@@ -11,6 +11,7 @@ import { derivWS } from '../lib/derivWS';
 import { configurationManager, DEFAULT_EARLY_EXIT_POLICY } from '../lib/configurationManager';
 import { firebaseSyncManager } from '../lib/firebaseSyncManager';
 import { auth } from '../lib/firebase';
+import { setHapticsConfig } from '../lib/haptics';
 
 const STORAGE_KEY = 'terminal_settings_v4';
 
@@ -116,6 +117,16 @@ export const TerminalSettingsProvider: React.FC<{ children: React.ReactNode }> =
     }
     if (settings.audio.voicePersona && (AGENT_PERSONAS as any)[settings.audio.voicePersona]) {
       voice.setPersona(settings.audio.voicePersona as AgentVoicePersonaId, false);
+    }
+
+    // 1b. Sync Haptics & Reduced Motion accessibility preferences
+    const reduced = settings.interface.reducedMotion === true || settings.interface.animationsEnabled === false;
+    setHapticsConfig({
+      enabled: settings.interface.hapticsEnabled !== false,
+      reducedMotion: reduced,
+    });
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('reduced-motion', reduced);
     }
 
     // 2. Sync Deriv App ID & Redirect URL safely without disrupting active OTP/volatile tokens

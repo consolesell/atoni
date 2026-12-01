@@ -8,6 +8,7 @@ import {
   TradeRecord,
 } from '../types/trading';
 import { DEFAULT_EARLY_EXIT_POLICY } from './configurationManager';
+import { isOpenTrade } from './contractLifecycle';
 import { evaluateTrailingStop } from './trailingStopEngine';
 
 export interface EarlySellingEvaluationInput {
@@ -89,7 +90,7 @@ export class EarlySellingEngine {
       policyTriggered: string | null,
       urgency: EarlyExitEvaluation['urgency']
     ): EarlySellingEvaluationOutput => {
-      const finalSell = shouldSellNow && isValidToSell && workingTrade.result === 'PENDING';
+      const finalSell = shouldSellNow && isValidToSell && isOpenTrade(workingTrade);
       const evaluation: EarlyExitEvaluation = {
         contractId,
         symbol: workingTrade.symbol,
@@ -120,7 +121,7 @@ export class EarlySellingEngine {
       };
     };
 
-    if (workingTrade.result !== 'PENDING') {
+    if (!isOpenTrade(workingTrade)) {
       return makeResult('HOLD', false, `Contract already ${workingTrade.result}.`, null, 'LOW');
     }
 

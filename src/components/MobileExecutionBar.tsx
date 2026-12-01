@@ -8,15 +8,15 @@ import {
   Clock,
   Mic,
   AlertTriangle,
-  Play,
-  Square,
-  Cpu,
 } from 'lucide-react';
 import { sound } from '../lib/soundEngine';
 import { voiceInput } from '../lib/voiceInputEngine';
 import { AutonomyMode } from '../types/autonomy';
 import { TradeDurationUnit } from '../types/sniper';
 import { PRESET_DURATIONS, formatDurationLabel } from '../lib/adaptiveDurationEngine';
+import { formatMoney, stepStake } from '../lib/currency';
+import { triggerHaptic } from '../lib/haptics';
+import { useTerminalSettings } from '../context/TerminalSettingsContext';
 
 const MOBILE_CYCLE_PRESETS = PRESET_DURATIONS.filter((p) =>
   ['5 Ticks', '15s', '30s', '2m', '5m', '15m', '1h', '1d'].includes(p.label)
@@ -33,6 +33,8 @@ interface MobileExecutionBarProps {
   botActive?: boolean;
   isAutonomousRunning?: boolean;
   currency?: string;
+  minStake?: number;
+  maxStake?: number;
   isLiveMode: boolean;
   isHoldAdvised?: boolean;
   holdReason?: string;
@@ -53,14 +55,15 @@ export const MobileExecutionBar: React.FC<MobileExecutionBarProps> = ({
   botActive = false,
   isAutonomousRunning = false,
   currency = 'USD',
-  isLiveMode,
+  minStake: propMinStake,
+  maxStake: propMaxStake,
   isHoldAdvised = false,
   holdReason,
-  autonomyMode = 'OFF',
-  sbagentAutonomyGrant = false,
-  onRunAutonomously,
-  onStopAutonomy,
 }) => {
+  const { settings } = useTerminalSettings();
+  const minStake = propMinStake ?? settings.risk.minStake ?? 0.35;
+  const maxStake = propMaxStake ?? 10000;
+
   const [isVoiceListening, setIsVoiceListening] = useState(voiceInput.getIsListening());
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -93,60 +96,68 @@ export const MobileExecutionBar: React.FC<MobileExecutionBarProps> = ({
     if (nextPreset) {
       onDurationChange(nextPreset.value, nextPreset.unit);
     }
+    triggerHaptic('light');
     sound.play('click');
   };
 
   const handleToggleVoice = () => {
+    triggerHaptic('light');
     sound.play('click');
     voiceInput.toggle();
   };
 
+  const compactStatusLine = isHoldAdvised || botActive || isAutonomousRunning;
+
   return (
     <div
       ref={barRef}
-      className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-slate-950/95 border-t border-slate-800/90 backdrop-blur-xl px-3 py-2 pb-safe shadow-2xl"
+      className="lg:hidden fixed bottom-0 left-0 right-0 z-30 surface-card border-t border-theme backdrop-blur-xl px-2.5 py-2 pb-safe shadow-2xl"
     >
-      <div className="max-w-md mx-auto flex items-center justify-between gap-2.5">
-        {/* Left: Stake Stepper & Duration */}
+      <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
+        {/* Left: Voice Mic, Stake Stepper & Duration Cycle */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Quick Voice Command Mic */}
           <button
             type="button"
             onClick={handleToggleVoice}
-            className={`h-9 w-9 rounded-xl border flex items-center justify-center font-mono text-xs font-bold active:scale-95 transition-all ${
+            className={`min-h-[44px] min-w-[40px] rounded-xl border flex items-center justify-center font-mono text-xs font-bold active:scale-95 transition-all ${
               isVoiceListening
-                ? 'bg-rose-500/20 text-rose-300 border-rose-500/60 shadow-md shadow-rose-500/30 animate-pulse'
-                : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+                ? 'bg-rose-500/20 text-rose-400 border-rose-500/60'
+                : 'surface-muted border-theme text-theme-secondary hover:text-theme-primary'
             }`}
             title="Hands-free Voice Trading Mic"
+            aria-label={isVoiceListening ? 'Stop voice trading mic' : 'Start voice trading mic'}
           >
-            <Mic className={`w-3.5 h-3.5 ${isVoiceListening ? 'text-rose-400 animate-bounce' : 'text-cyan-400'}`} />
+            <Mic className={`w-4 h-4 ${isVoiceListening ? 'text-rose-400' : 'text-cyan-400'}`} />
           </button>
 
           {/* Stake Stepper */}
-          <div className="flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 font-mono">
+          <div className="flex items-center surface-muted border border-theme rounded-xl p-0.5 font-mono tabular-nums">
             <button
+              type="button"
               onClick={() => {
-                onStakeChange(Math.max(1, stake - 1));
+                onStakeChange(stepStake(stake, -1, minStake, maxStake));
+                triggerHaptic('light');
                 sound.play('click');
               }}
-              disabled={isExecuting}
-              className="w-8 h-9 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center active:scale-95 transition-all disabled:opacity-40"
-              aria-label="Decrease Stake"
+              disabled={isExecuting || stake <= minStake}
+              className="min-w-[36px] min-h-[40px] rounded-lg surface-card hover:surface-elevated text-theme-secondary hover:text-theme-primary flex items-center justify-center active:scale-95 transition-all disabled:opacity-40"
+              aria-label="Decrease stake"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
-            <div className="px-2 text-xs font-bold text-white text-center min-w-[42px]">
-              ${stake}
+            <div className="px-1.5 text-xs font-bold text-theme-primary text-center min-w-[46px]">
+              {formatMoney(stake, currency, { decimals: stake % 1 === 0 ? 0 : 2 })}
             </div>
             <button
+              type="button"
               onClick={() => {
-                onStakeChange(stake + 1);
+                onStakeChange(stepStake(stake, 1, minStake, maxStake));
+                triggerHaptic('light');
                 sound.play('click');
               }}
-              disabled={isExecuting}
-              className="w-8 h-9 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center active:scale-95 transition-all disabled:opacity-40"
-              aria-label="Increase Stake"
+              disabled={isExecuting || stake >= maxStake}
+              className="min-w-[36px] min-h-[40px] rounded-lg surface-card hover:surface-elevated text-theme-secondary hover:text-theme-primary flex items-center justify-center active:scale-95 transition-all disabled:opacity-40"
+              aria-label="Increase stake"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -154,61 +165,68 @@ export const MobileExecutionBar: React.FC<MobileExecutionBarProps> = ({
 
           {/* Quick Duration Cycle Button */}
           <button
+            type="button"
             onClick={handleCycleDuration}
-            className="h-9 px-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white flex items-center gap-1 font-mono text-xs font-bold active:scale-95 transition-all"
-            title="Cycle Unit-Aware Contract Duration"
+            className="min-h-[44px] px-2 rounded-xl surface-muted border border-theme text-theme-primary flex items-center gap-1 font-mono text-xs font-bold tabular-nums active:scale-95 transition-all"
+            title="Cycle contract duration"
+            aria-label={`Duration ${formatDurationLabel(duration, durationUnit)}. Tap to cycle.`}
           >
-            <Clock className="w-3 h-3 text-cyan-400" />
+            <Clock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span>{formatDurationLabel(duration, durationUnit)}</span>
           </button>
         </div>
 
-        {/* Right: Large Execution Buttons (Min Touch Target >= 44px) */}
-        <div className="flex-1 grid grid-cols-2 gap-2">
+        {/* Right: Primary Execution Buttons (Min Touch Target >= 44px) */}
+        <div className="flex-1 grid grid-cols-2 gap-1.5 min-w-0">
           <button
+            type="button"
             onClick={() => {
-              onExecute('CALL');
+              triggerHaptic('medium');
               sound.play('trade');
+              onExecute('CALL');
             }}
             disabled={isExecuting}
-            className="min-h-[46px] px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-mono font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-950/40 active:scale-95 transition-all disabled:opacity-50"
+            className="min-h-[46px] px-2 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-mono font-bold text-xs flex items-center justify-center gap-1 shadow-md active:scale-95 transition-all disabled:opacity-50"
           >
-            <TrendingUp className="w-4 h-4" />
-            <span className="tracking-wide">CALL ↑</span>
+            <TrendingUp className="w-4 h-4 shrink-0" />
+            <span className="truncate">RISE</span>
           </button>
 
           <button
+            type="button"
             onClick={() => {
-              onExecute('PUT');
+              triggerHaptic('medium');
               sound.play('trade');
+              onExecute('PUT');
             }}
             disabled={isExecuting}
-            className="min-h-[46px] px-3 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white font-mono font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-rose-950/40 active:scale-95 transition-all disabled:opacity-50"
+            className="min-h-[46px] px-2 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white font-mono font-bold text-xs flex items-center justify-center gap-1 shadow-md active:scale-95 transition-all disabled:opacity-50"
           >
-            <TrendingDown className="w-4 h-4" />
-            <span className="tracking-wide">PUT ↓</span>
+            <TrendingDown className="w-4 h-4 shrink-0" />
+            <span className="truncate">FALL</span>
           </button>
         </div>
       </div>
 
-      {/* HOLD Safety Notice */}
-      {isHoldAdvised && (
-        <div className="flex items-center justify-center gap-1.5 pt-1 text-[10px] font-mono text-amber-300 truncate">
-          <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
-          <span className="font-bold">HOLD GATE:</span>
-          <span className="truncate text-amber-200/90">{holdReason || 'Equilibrium / No clear edge'}</span>
-        </div>
-      )}
-
-      {/* Subtle Auto-Trading / Autonomous Active Indicator */}
-      {(botActive || isAutonomousRunning) && (
-        <div className="flex items-center justify-center gap-1.5 pt-1 text-[10px] font-mono text-cyan-300">
-          <Bot className="w-3 h-3 animate-pulse text-cyan-400" />
-          <span>
-            {isAutonomousRunning ? 'Autonomous Subagent Running' : 'Auto-Trading Bot Active'}
-          </span>
+      {/* Single Compact Status Strip (keeps sticky bar <= 15% mobile viewport height) */}
+      {compactStatusLine && (
+        <div className="max-w-lg mx-auto flex items-center justify-center gap-3 pt-1 text-[10px] font-mono truncate">
+          {isHoldAdvised && (
+            <span className="flex items-center gap-1 text-amber-300 truncate">
+              <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+              <span className="font-bold">HOLD:</span>
+              <span className="truncate text-amber-200/90">{holdReason || 'No clear edge'}</span>
+            </span>
+          )}
+          {(botActive || isAutonomousRunning) && (
+            <span className="flex items-center gap-1 text-cyan-400 shrink-0">
+              <Bot className="w-3 h-3 shrink-0" />
+              <span>{isAutonomousRunning ? 'SBAgent Active' : 'Auto-Bot Active'}</span>
+            </span>
+          )}
         </div>
       )}
     </div>
   );
 };
+

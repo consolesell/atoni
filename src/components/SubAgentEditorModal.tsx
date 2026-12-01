@@ -16,9 +16,11 @@ import {
   ShieldCheck,
   Search,
   ExternalLink,
+  X,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
 import { getAIRequestHeaders } from '../lib/aiClientConfig';
 
 interface SubAgentEditorModalProps {
@@ -119,6 +121,17 @@ export const SubAgentEditorModal: React.FC<SubAgentEditorModalProps> = ({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   const handleSave = async () => {
     setSaving(true);
     setSaveSuccess(false);
@@ -144,22 +157,32 @@ export const SubAgentEditorModal: React.FC<SubAgentEditorModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-4xl max-h-[92vh] bg-slate-900 border border-slate-800 shadow-2xl rounded-2xl flex flex-col text-slate-100 overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="subagent-editor-modal-title"
+    >
+      <div className="relative w-full max-w-4xl max-h-[92vh] surface-card border border-theme shadow-2xl rounded-2xl flex flex-col text-theme-primary overflow-hidden">
         {/* Header */}
-        <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/70">
+        <div className="p-4 border-b border-theme flex flex-wrap items-center justify-between gap-3 surface-muted">
           <div className="flex items-center gap-3">
             <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-400">
               <Bot className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-100">SBAgent Workspace & Strategy Terminal</h2>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 id="subagent-editor-modal-title" className="text-base font-bold text-theme-primary">
+                  SBAgent Workspace &amp; Strategy Terminal
+                </h2>
                 <span className="px-2 py-0.5 text-[10px] font-mono bg-emerald-950/80 border border-emerald-500/30 text-emerald-300 rounded-md">
                   Creator: Givan (Kingvan)
                 </span>
               </div>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-theme-secondary">
                 Directly edit sbagent.md rules or inspect any workspace script with autonomous self-awareness
               </p>
             </div>
@@ -167,8 +190,12 @@ export const SubAgentEditorModal: React.FC<SubAgentEditorModalProps> = ({
 
           <div className="flex items-center gap-2">
             <button
-              onClick={onToggleAutonomous}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+              type="button"
+              onClick={() => {
+                triggerHaptic('medium');
+                onToggleAutonomous();
+              }}
+              className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
                 isAutonomousRunning
                   ? 'bg-amber-500/20 border border-amber-500/40 text-amber-300 shadow-lg shadow-amber-950/30'
                   : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-950/50'
@@ -186,58 +213,77 @@ export const SubAgentEditorModal: React.FC<SubAgentEditorModalProps> = ({
             </button>
 
             <button
-              onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition-colors"
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                onClose();
+              }}
+              aria-label="Close subagent workspace modal"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center text-theme-secondary hover:text-theme-primary hover:bg-slate-800/60 rounded-lg transition-colors"
             >
-              ✕
+              <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
         {/* Navigation bar */}
-        <div className="px-4 py-2 bg-slate-950/40 border-b border-slate-800/80 flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2">
+        <div className="px-4 py-2 surface-muted border-b border-theme flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto">
             <button
-              onClick={() => setActiveTab('editor')}
-              className={`px-3 py-1 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 ${
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setActiveTab('editor');
+              }}
+              className={`min-h-[40px] px-3 py-1 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'editor'
-                  ? 'bg-slate-800 text-emerald-400 border border-slate-700'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'surface-elevated text-emerald-400 border border-theme'
+                  : 'text-theme-secondary hover:text-theme-primary'
               }`}
             >
               <Code className="w-3.5 h-3.5" /> Markdown Editor
             </button>
             <button
-              onClick={() => setActiveTab('preview')}
-              className={`px-3 py-1 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 ${
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setActiveTab('preview');
+              }}
+              className={`min-h-[40px] px-3 py-1 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'preview'
-                  ? 'bg-slate-800 text-emerald-400 border border-slate-700'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'surface-elevated text-emerald-400 border border-theme'
+                  : 'text-theme-secondary hover:text-theme-primary'
               }`}
             >
               <FileText className="w-3.5 h-3.5" /> Parsed View
             </button>
             <button
-              onClick={() => setActiveTab('telemetry')}
-              className={`px-3 py-1 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 ${
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setActiveTab('telemetry');
+              }}
+              className={`min-h-[40px] px-3 py-1 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'telemetry'
-                  ? 'bg-slate-800 text-emerald-400 border border-slate-700'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'surface-elevated text-emerald-400 border border-theme'
+                  : 'text-theme-secondary hover:text-theme-primary'
               }`}
             >
               <Activity className="w-3.5 h-3.5" /> Live Telemetry
             </button>
             <button
+              type="button"
               onClick={() => {
+                triggerHaptic('light');
                 setActiveTab('audit');
                 if (!critique && workspaceFiles.length > 0) {
                   handleInspectFile(workspaceFiles[0].path);
                 }
               }}
-              className={`px-3 py-1 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 ${
+              className={`min-h-[40px] px-3 py-1 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 activeTab === 'audit'
-                  ? 'bg-slate-800 text-cyan-400 border border-slate-700'
-                  : 'text-slate-400 hover:text-cyan-300'
+                  ? 'surface-elevated text-cyan-400 border border-theme'
+                  : 'text-theme-secondary hover:text-cyan-300'
               }`}
             >
               <Search className="w-3.5 h-3.5 text-cyan-400" /> Workspace Script Audit
@@ -424,12 +470,12 @@ export const SubAgentEditorModal: React.FC<SubAgentEditorModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-3 bg-slate-950/90 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-slate-400">
+        <div className="p-3 surface-muted border-t border-theme text-[11px] text-theme-secondary flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 text-theme-secondary">
             <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-            Edits made to <code className="text-slate-200 font-mono">sbagent.md</code> are synced immediately to the execution pipeline.
+            Edits made to <code className="text-theme-primary font-mono">sbagent.md</code> are synced immediately to the execution pipeline.
           </span>
-          <span className="font-mono text-slate-500">Creator: Givan / Kingvan</span>
+          <span className="font-mono text-theme-muted">Creator: Givan / Kingvan</span>
         </div>
       </div>
     </div>

@@ -18,26 +18,28 @@ import {
   RefreshCw,
   Settings,
   Sliders,
-  Clock,
   Maximize2,
   BarChart3,
   Palette,
   Headphones,
-  Radio,
   Mic,
-  MicOff,
   ChevronDown,
   Wrench,
+  Search,
+  User,
 } from 'lucide-react';
 import { sound } from '../lib/soundEngine';
-import { voice, AGENT_PERSONAS } from '../lib/voiceEngine';
+import { voice } from '../lib/voiceEngine';
 import { voiceInput } from '../lib/voiceInputEngine';
 import { autoSyncEngine } from '../lib/autoSyncEngine';
 import { firebaseSyncManager, FirebaseSyncStatusSnapshot } from '../lib/firebaseSyncManager';
 import { derivWS } from '../lib/derivWS';
 import { useAuth } from '../context/AuthContext';
-import { AccountModeSwitcher } from './AuthModal';
 import { VoiceWaveform } from './VoiceWaveformIndicator';
+import { formatMoney } from '../lib/currency';
+import { triggerHaptic } from '../lib/haptics';
+import { DataFreshnessBadge, FreshnessStatus } from './ui/DataFreshnessBadge';
+import { BalanceFreshness, ConnectionState } from '../types/trading';
 
 interface NavbarProps {
   balance: number;
@@ -57,6 +59,7 @@ interface NavbarProps {
   onOpenBrainModal?: () => void;
   onOpenAlertsModal?: () => void;
   activeAlertsCount?: number;
+  unreadAlertsCount?: number;
   onRefreshBalance?: () => void;
   isRefreshingBalance?: boolean;
   activeTab: string;
@@ -69,7 +72,20 @@ interface NavbarProps {
   onOpenFullscreenWorkspace?: () => void;
   onOpenTourModal?: () => void;
   onOpenAuditLogModal?: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenActivityCenter?: () => void;
+  connectionState?: ConnectionState;
+  balanceFreshness?: BalanceFreshness;
+  latencyMs?: number | null;
 }
+
+const PRIMARY_TABS = [
+  { id: 'terminal', label: 'Terminal', Icon: Activity },
+  { id: 'analytics', label: 'Analytics', Icon: Zap },
+  { id: 'markets', label: 'Markets', Icon: BarChart3 },
+  { id: 'copilot', label: 'Copilot', Icon: Sparkles },
+  { id: 'blackbox', label: 'Blackbox', Icon: Brain },
+] as const;
 
 export const Navbar: React.FC<NavbarProps> = ({
   balance,
@@ -89,6 +105,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenBrainModal,
   onOpenAlertsModal,
   activeAlertsCount = 0,
+  unreadAlertsCount = 0,
   onRefreshBalance,
   isRefreshingBalance = false,
   activeTab,
@@ -101,6 +118,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenFullscreenWorkspace,
   onOpenTourModal,
   onOpenAuditLogModal,
+  onOpenCommandPalette,
+  onOpenActivityCenter,
+  connectionState = 'OFFLINE',
+  balanceFreshness = 'UNAVAILABLE',
+  latencyMs = null,
 }) => {
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [voiceState, setVoiceState] = useState(voice.getState());
@@ -110,20 +132,38 @@ export const Navbar: React.FC<NavbarProps> = ({
     isSyncing: boolean;
     lastSyncTime: number | null;
   }>({ nextSyncSeconds: 600, isSyncing: false, lastSyncTime: null });
-  const { user, userProfile, logout } = useAuth();
-  const [isAccountsDropdownOpen, setIsAccountsDropdownOpen] = useState(false);
+  const { user, userProfile, updateAccountMode, logout } = useAuth();
+  const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
   const [linkedAccounts, setLinkedAccounts] = useState(() => derivWS.getLinkedAccounts());
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
   const toolsMenuRef = useRef<HTMLDivElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<FirebaseSyncStatusSnapshot>(() =>
+    firebaseSyncManager.getStatus()
+  );
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
         setIsToolsMenuOpen(false);
       }
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setIsAccountMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsToolsMenuOpen(false);
+        setIsAccountMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
   }, []);
 
   useEffect(() => {
@@ -132,14 +172,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         setLinkedAccounts(derivWS.getLinkedAccounts());
       }
     });
-    return () => {
-      unsubWs();
-    };
+    return () => unsubWs();
   }, []);
-
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<FirebaseSyncStatusSnapshot>(() =>
-    firebaseSyncManager.getStatus()
-  );
 
   useEffect(() => {
     const unsub = voice.subscribeState((st) => setVoiceState(st));
@@ -164,6 +198,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const toggleVoiceCommand = () => {
     sound.play('click');
+    triggerHaptic('light');
     voiceInput.toggle();
   };
 
@@ -182,685 +217,658 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const isReal = userProfile?.accountMode === 'REAL' || isLiveMode;
 
+  const freshnessStatus: FreshnessStatus =
+    connectionState === 'ONLINE' && isAuthorized
+      ? balanceFreshness === 'SYNCING'
+        ? 'UPDATING'
+        : balanceFreshness === 'STALE'
+          ? 'STALE'
+          : 'LIVE'
+      : connectionState === 'CONNECTING' || connectionState === 'RECONNECTING'
+        ? 'UPDATING'
+        : isAuthorized
+          ? 'DELAYED'
+          : 'OFFLINE';
+
+  const alertIndicatorCount = unreadAlertsCount > 0 ? unreadAlertsCount : activeAlertsCount;
+
   return (
-    <header className="sticky top-0 z-40 w-full bg-slate-950/95 border-b border-slate-800/80 backdrop-blur-md px-3 sm:px-4 py-2 sm:py-2.5 pt-safe">
+    <header className="sticky top-0 z-40 w-full surface-app/95 border-b border-theme backdrop-blur-md px-3 sm:px-4 py-2 pt-safe">
       <div className="max-w-7xl mx-auto flex flex-col gap-2">
-        {/* Main Navbar Top Row */}
-        <div className="flex items-center justify-between gap-2.5">
-          {/* Brand Logo & Mobile Status */}
-          <div className="flex items-center gap-2 sm:gap-3">
-            <div className="flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 text-white shadow-lg shadow-cyan-500/20 font-bold shrink-0">
-              <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5">
-                <span className="font-black text-sm sm:text-base tracking-tight text-white font-sans">
-                  sbatomic<span className="text-cyan-400">4.1</span>
-                </span>
-                <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
-                  <Sparkles className="w-2.5 h-2.5" /> sbagent
-                </span>
+        {/* Top 3-Zone Bar */}
+        <div className="flex items-center justify-between gap-2">
+          {/* Zone 1: Brand + Connection/Freshness + Single Account/Balance Switcher */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center justify-center w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 text-white shadow-sm shrink-0">
+                <TrendingUp className="w-4 h-4" />
               </div>
-              <div className="text-[10px] text-slate-400 font-mono flex items-center gap-1.5">
-                <span className="flex items-center gap-1 text-emerald-400">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  ONLINE
-                </span>
-                <span className="text-slate-600">•</span>
-                <span className={isReal ? 'text-rose-400 font-bold' : 'text-amber-400 font-semibold'}>
-                  {isReal ? 'REAL' : 'DEMO'}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Desktop Navigation Tabs */}
-          <nav className="hidden md:flex items-center p-1 bg-slate-900/90 rounded-xl border border-slate-800 text-xs font-medium">
-            <button
-              onClick={() => onTabChange('terminal')}
-              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
-                activeTab === 'terminal'
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-              }`}
-            >
-              <Activity className="w-3.5 h-3.5" />
-              Terminal
-            </button>
-            <button
-              onClick={() => onTabChange('analytics')}
-              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
-                activeTab === 'analytics'
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-              }`}
-            >
-              <Zap className="w-3.5 h-3.5" />
-              Multi-Agent & Indicators
-            </button>
-            <button
-              onClick={() => onTabChange('markets')}
-              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
-                activeTab === 'markets'
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-              }`}
-            >
-              <BarChart3 className="w-3.5 h-3.5" />
-              Markets & Win Rates
-            </button>
-            <button
-              onClick={() => onTabChange('blackbox')}
-              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
-                activeTab === 'blackbox'
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm font-bold'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-              }`}
-            >
-              <Brain className="w-3.5 h-3.5 text-cyan-400" />
-              Blackbox Hub
-            </button>
-            <button
-              onClick={() => onTabChange('copilot')}
-              className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
-                activeTab === 'copilot'
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              sbagent Co-Pilot
-            </button>
-          </nav>
-
-          {/* Right Action Items */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            {/* Balance Pill */}
-            <div className="flex items-center gap-1.5 bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 sm:px-3 py-1 sm:py-1.5 shadow-sm">
-              <div className="text-right">
-                <div className="font-mono font-bold text-xs sm:text-sm text-slate-100">
-                  $
-                  {Number.isFinite(balance)
-                    ? balance.toLocaleString('en-US', {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })
-                    : '0.00'}
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-extrabold text-sm tracking-tight text-theme-primary">
+                    sbatomic<span className="text-cyan-400">4.1</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 text-[10px]">
+                  <DataFreshnessBadge
+                    status={freshnessStatus}
+                    latencyMs={latencyMs}
+                    compact
+                  />
+                  <span className="text-theme-muted">·</span>
+                  <span
+                    className={`font-mono font-bold ${
+                      isReal ? 'text-rose-400' : 'text-amber-400'
+                    }`}
+                  >
+                    {isReal ? 'REAL' : 'DEMO'}
+                  </span>
                 </div>
               </div>
-              {onRefreshBalance && (
-                <button
-                  onClick={onRefreshBalance}
-                  disabled={isRefreshingBalance}
-                  className="p-1 text-slate-400 hover:text-cyan-300 rounded-lg hover:bg-slate-800 transition-colors"
-                  title="Refresh balance"
-                >
-                  <RefreshCw
-                    className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${
-                      isRefreshingBalance ? 'animate-spin text-cyan-400' : ''
-                    }`}
-                  />
-                </button>
-              )}
             </div>
 
-            {/* Deriv Log In / Log Out & Multi-Account Switcher */}
-            {isAuthorized ? (
-              <div className="relative flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-xl p-0.5 shadow-sm">
-                <button
-                  onClick={() => {
-                    if (linkedAccounts.length > 1) {
-                      setIsAccountsDropdownOpen(!isAccountsDropdownOpen);
-                    } else {
-                      onOpenTokenModal();
-                    }
-                    sound.play('click');
-                  }}
-                  className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-mono font-bold text-slate-200 hover:text-white transition-all hover:bg-slate-800"
-                  title="Switch Active Deriv Account"
-                >
-                  <span className={`w-2 h-2 rounded-full ${isReal ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-                  <span className="truncate max-w-[80px] sm:max-w-[110px] text-slate-100 font-bold">
-                    {loginid || 'DERIV'}
-                  </span>
-                  {linkedAccounts.length > 1 && (
-                    <ChevronDown className="w-3 h-3 text-slate-400" />
-                  )}
-                </button>
-
-                {/* Disconnect / Logout Button */}
-                <button
-                  onClick={() => {
-                    derivWS.logout();
-                    sound.play('click');
-                  }}
-                  className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
-                  title="Log Out / Disconnect Deriv Account"
-                  aria-label="Disconnect Deriv Account"
-                >
-                  <LogOut className="w-3.5 h-3.5 text-rose-400" />
-                </button>
-
-                {/* Multi-Account Dropdown Menu */}
-                {isAccountsDropdownOpen && linkedAccounts.length > 1 && (
-                  <div className="absolute top-full right-0 mt-1.5 w-48 bg-slate-900 border border-slate-800 rounded-xl shadow-2xl p-1.5 z-40 text-xs font-mono">
-                    <div className="px-2 py-1 text-[10px] text-slate-500 uppercase font-bold">
-                      Linked Deriv Accounts
-                    </div>
-                    {linkedAccounts.map((acc) => {
-                      const isActive = acc.account === loginid;
-                      return (
-                        <button
-                          key={acc.account}
-                          onClick={() => {
-                            void derivWS.switchAccount(acc);
-                            setIsAccountsDropdownOpen(false);
-                            sound.play('trade');
-                          }}
-                          className={`w-full text-left px-2 py-1.5 rounded-lg flex items-center justify-between transition-colors ${
-                            isActive
-                              ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40'
-                              : 'text-slate-300 hover:bg-slate-800'
-                          }`}
-                        >
-                          <span className="truncate">{acc.account}</span>
-                          <span className={`text-[9px] px-1 rounded ${acc.isVirtual ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300 font-bold'}`}>
-                            {acc.isVirtual ? 'DEMO' : 'REAL'}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            ) : (
+            {/* Unified Balance & Account Switcher */}
+            <div className="relative flex items-center surface-card border border-theme rounded-xl p-0.5" ref={accountMenuRef}>
               <button
+                type="button"
                 onClick={() => {
-                  onOpenTokenModal();
+                  setIsAccountMenuOpen((v) => !v);
                   sound.play('click');
                 }}
-                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-xl text-xs font-mono font-bold transition-all border shadow-sm bg-gradient-to-r from-emerald-600/20 to-teal-600/20 hover:from-emerald-600/30 hover:to-teal-600/30 text-emerald-400 hover:text-emerald-200 border-emerald-500/40"
-                title="Connect Deriv Demo (VRTC) or Real (CR) Account"
+                className="min-h-[38px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg hover:surface-elevated transition-colors cursor-pointer text-left"
+                title={isAuthorized ? `Account ${loginid || ''} (${isReal ? 'Real' : 'Demo'})` : 'Connect Deriv or Sign In'}
+                aria-expanded={isAccountMenuOpen}
               >
-                <div className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <LogIn className="w-3 h-3 text-emerald-400" />
+                <div className="min-w-0">
+                  <div className="font-mono font-bold text-xs sm:text-sm text-theme-primary tabular-nums leading-tight">
+                    {formatMoney(balance, currency)}
+                  </div>
+                  <div className="hidden sm:block font-mono text-[10px] text-theme-muted truncate max-w-[115px] leading-tight">
+                    {isAuthorized ? loginid || 'Connected' : 'Not connected'}
+                  </div>
                 </div>
-                <span className="truncate font-bold">CONNECT DERIV</span>
+                <ChevronDown className="w-3.5 h-3.5 text-theme-muted shrink-0" />
               </button>
-            )}
 
-            {/* Desktop Only Buttons & Controls */}
-            <div className="hidden lg:flex items-center gap-1.5">
-              <AccountModeSwitcher />
-
-              {/* Unified Tools Dropdown Menu */}
-              <div className="relative" ref={toolsMenuRef}>
+              {onRefreshBalance && isAuthorized && (
                 <button
                   type="button"
                   onClick={() => {
-                    setIsToolsMenuOpen(!isToolsMenuOpen);
-                    sound.play('click');
+                    onRefreshBalance();
+                    triggerHaptic('light');
                   }}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold transition-all border shadow-sm ${
-                    isToolsMenuOpen
-                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-cyan-950/40'
-                      : 'bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border-slate-800'
-                  }`}
-                  title="Open Autonomous Intelligence, Reports & Audits Tools"
-                  aria-expanded={isToolsMenuOpen}
+                  disabled={isRefreshingBalance}
+                  className="min-w-[34px] min-h-[34px] flex items-center justify-center text-theme-secondary hover:text-cyan-400 rounded-lg hover:surface-elevated transition-colors cursor-pointer"
+                  title="Refresh live balance"
+                  aria-label="Refresh balance"
                 >
-                  <Wrench className="w-3.5 h-3.5 text-cyan-400" />
-                  <span className="tracking-wide">TOOLS</span>
-                  {activeAlertsCount > 0 && (
-                    <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                  )}
-                  <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isToolsMenuOpen ? 'rotate-180' : ''}`} />
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isRefreshingBalance ? 'animate-spin text-cyan-400' : ''}`}
+                  />
                 </button>
+              )}
 
-                {isToolsMenuOpen && (
-                  <div className="absolute top-full right-0 mt-2 w-72 bg-slate-950/98 border border-slate-800 rounded-2xl shadow-2xl backdrop-blur-xl p-2 z-50 animate-in fade-in zoom-in-95 duration-150 font-mono text-xs">
-                    {/* Category 1: Intelligence */}
-                    <div className="px-2.5 py-1 text-[10px] uppercase font-bold text-slate-500 tracking-wider">
-                      Autonomous Intelligence
-                    </div>
-                    {onOpenBrainModal && (
-                      <button
-                        onClick={() => {
-                          onOpenBrainModal();
-                          setIsToolsMenuOpen(false);
-                          sound.play('click');
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-purple-950/40 hover:border-purple-800/50 border border-transparent transition-colors group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <Brain className="w-4 h-4 text-purple-400 group-hover:scale-110 transition-transform" />
-                          <span className="font-medium">Brain Anatomy</span>
-                        </div>
-                        <span className="text-[10px] text-purple-400/80">Cognitive</span>
-                      </button>
-                    )}
-                    {onOpenSubAgentModal && (
-                      <button
-                        onClick={() => {
-                          onOpenSubAgentModal();
-                          setIsToolsMenuOpen(false);
-                          sound.play('click');
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-cyan-950/40 hover:border-cyan-800/50 border border-transparent transition-colors group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <Bot className="w-4 h-4 text-cyan-400 group-hover:scale-110 transition-transform" />
-                          <span className="font-medium">Subagent Editor</span>
-                        </div>
-                        <span className="text-[10px] text-cyan-400/80">Nodes</span>
-                      </button>
-                    )}
-                    {onOpenEvolutionModal && (
-                      <button
-                        onClick={() => {
-                          onOpenEvolutionModal();
-                          setIsToolsMenuOpen(false);
-                          sound.play('click');
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-emerald-950/40 hover:border-emerald-800/50 border border-transparent transition-colors group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <Sparkles className="w-4 h-4 text-emerald-400 group-hover:scale-110 transition-transform" />
-                          <span className="font-medium">Strategy Evolution</span>
-                        </div>
-                        <span className="text-[10px] text-emerald-400/80">Genetic</span>
-                      </button>
-                    )}
-
-                    {/* Category 2: Reporting & Notes */}
-                    <div className="border-t border-slate-800/80 my-1.5" />
-                    <div className="px-2.5 py-1 text-[10px] uppercase font-bold text-slate-500 tracking-wider">
-                      Reporting & Notes
-                    </div>
-                    {onOpenGoogleDocsModal && (
-                      <button
-                        onClick={() => {
-                          onOpenGoogleDocsModal();
-                          setIsToolsMenuOpen(false);
-                          sound.play('click');
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-blue-950/40 hover:border-blue-800/50 border border-transparent transition-colors group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <FileCode className="w-4 h-4 text-blue-400 group-hover:scale-110 transition-transform" />
-                          <span className="font-medium">Google Docs Reports</span>
-                        </div>
-                        <span className="text-[10px] text-blue-400/80">Export</span>
-                      </button>
-                    )}
-                    {onOpenGoogleKeepModal && (
-                      <button
-                        onClick={() => {
-                          onOpenGoogleKeepModal();
-                          setIsToolsMenuOpen(false);
-                          sound.play('click');
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-amber-950/40 hover:border-amber-800/50 border border-transparent transition-colors group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <FileText className="w-4 h-4 text-amber-400 group-hover:scale-110 transition-transform" />
-                          <span className="font-medium">Google Keep Notes</span>
-                        </div>
-                        <span className="text-[10px] text-amber-400/80">Sync</span>
-                      </button>
-                    )}
-
-                    {/* Category 3: Audits & Telemetry */}
-                    <div className="border-t border-slate-800/80 my-1.5" />
-                    <div className="px-2.5 py-1 text-[10px] uppercase font-bold text-slate-500 tracking-wider">
-                      Audits & Telemetry
-                    </div>
-                    {onOpenAuditLogModal && (
-                      <button
-                        onClick={() => {
-                          onOpenAuditLogModal();
-                          setIsToolsMenuOpen(false);
-                          sound.play('click');
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-900 border border-transparent transition-colors group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <FileText className="w-4 h-4 text-slate-400 group-hover:scale-110 transition-transform" />
-                          <span className="font-medium">Structured Audit Log</span>
-                        </div>
-                        <span className="text-[10px] text-slate-500">Trace</span>
-                      </button>
-                    )}
-                    {onOpenAlertsModal && (
-                      <button
-                        onClick={() => {
-                          onOpenAlertsModal();
-                          setIsToolsMenuOpen(false);
-                          sound.play('click');
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-amber-950/40 border border-transparent transition-colors group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <Bell className="w-4 h-4 text-amber-400 group-hover:scale-110 transition-transform" />
-                          <span className="font-medium">Alert Center</span>
-                        </div>
-                        {activeAlertsCount > 0 ? (
-                          <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-bold text-[9px]">
-                            {activeAlertsCount}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-slate-500">0</span>
-                        )}
-                      </button>
-                    )}
-
-                    {/* Category 4: System & Display */}
-                    <div className="border-t border-slate-800/80 my-1.5" />
-                    <div className="px-2.5 py-1 text-[10px] uppercase font-bold text-slate-500 tracking-wider">
-                      System & Display
-                    </div>
-                    {onOpenTheme && (
-                      <button
-                        onClick={() => {
-                          onOpenTheme();
-                          setIsToolsMenuOpen(false);
-                          sound.play('click');
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-pink-950/40 border border-transparent transition-colors group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <Palette className="w-4 h-4 text-pink-400 group-hover:scale-110 transition-transform" />
-                          <span className="font-medium">Visual Themes</span>
-                        </div>
-                        <span className="text-[10px] text-pink-400/80">6 Themes</span>
-                      </button>
-                    )}
-                    {(onOpenTourModal || onOpenHelpModal) && (
-                      <button
-                        onClick={() => {
-                          if (onOpenTourModal) onOpenTourModal();
-                          else onOpenHelpModal();
-                          setIsToolsMenuOpen(false);
-                          sound.play('click');
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-cyan-950/40 border border-transparent transition-colors group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <HelpCircle className="w-4 h-4 text-cyan-400 group-hover:scale-110 transition-transform" />
-                          <span className="font-medium">Guided Platform Tour</span>
-                        </div>
-                        <span className="text-[10px] text-cyan-400/80">Help</span>
-                      </button>
-                    )}
-                    {onOpenFullscreenWorkspace && (
-                      <button
-                        onClick={() => {
-                          onOpenFullscreenWorkspace();
-                          setIsToolsMenuOpen(false);
-                          sound.play('click');
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-900 border border-transparent transition-colors group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <Maximize2 className="w-4 h-4 text-cyan-400 group-hover:scale-110 transition-transform" />
-                          <span className="font-medium">Fullscreen Workspace</span>
-                        </div>
-                        <span className="text-[10px] text-slate-500">Expand</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Bot Toggle Status Button */}
-              <button
-                onClick={onToggleBot}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold font-mono transition-all ${
-                  botEnabled
-                    ? 'bg-cyan-500 text-slate-950 font-bold shadow-md shadow-cyan-500/30'
-                    : 'bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800'
-                }`}
-                title={botEnabled ? 'Bot Active - Click to stop autonomous trading' : 'Bot Idle - Click to start autonomous trading'}
-              >
-                <Bot className="w-3.5 h-3.5" />
-                <span>BOT: {botEnabled ? 'ON' : 'OFF'}</span>
-              </button>
-
-              {/* Agent Voice Output Toggle with live speaking wave indicator */}
-              <button
-                onClick={toggleVoice}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-mono transition-all border ${
-                  voiceState.isSpeaking
-                    ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/60 shadow-md shadow-cyan-500/30'
-                    : voiceState.isEnabled
-                    ? 'bg-slate-900 text-cyan-300 border-slate-800 hover:border-cyan-500/40'
-                    : 'bg-slate-900 text-slate-500 border-slate-850 hover:text-slate-400'
-                }`}
-                title={
-                  voiceState.isSpeaking
-                    ? 'Agent Voice is speaking (click to mute)'
-                    : voiceState.isEnabled
-                    ? 'Agent Voice: Enabled (click to mute)'
-                    : 'Agent Voice: Muted (click to enable)'
-                }
-              >
-                <Headphones className={`w-3.5 h-3.5 ${voiceState.isSpeaking ? 'animate-bounce text-cyan-300' : ''}`} />
-                {voiceState.isSpeaking ? (
-                  <div className="flex items-center gap-1.5">
-                    <VoiceWaveform barCount={6} height="xs" color="cyan" active={true} speedMultiplier={voiceState.rateMultiplier} />
-                    <span className="hidden xl:inline text-[10px] font-bold text-cyan-300 tracking-wider">
-                      TALKING
+              {/* Account Dropdown */}
+              {isAccountMenuOpen && (
+                <div className="absolute top-full left-0 mt-1.5 w-64 surface-card border border-theme rounded-xl shadow-2xl p-2 z-50 text-xs space-y-2">
+                  <div className="flex items-center justify-between px-2 py-1 border-b border-theme">
+                    <span className="text-[11px] font-semibold text-theme-secondary">
+                      {user?.displayName || userProfile?.displayName || user?.email || loginid || 'Guest Session'}
+                    </span>
+                    <span className={`font-mono text-[10px] font-bold ${isReal ? 'text-rose-400' : 'text-amber-400'}`}>
+                      {isReal ? 'REAL' : 'DEMO'}
                     </span>
                   </div>
-                ) : (
-                  <span className="hidden xl:inline text-[10px] font-bold">
-                    VOICE: {voiceState.isEnabled ? 'ON' : 'OFF'}
-                  </span>
-                )}
-              </button>
 
-              {/* Hands-Free Voice Command Microphone Trigger */}
-              <button
-                onClick={toggleVoiceCommand}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-mono transition-all border ${
-                  isVoiceListening
-                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/60 shadow-md shadow-rose-500/30 animate-pulse'
-                    : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-cyan-500/40 hover:text-cyan-300'
-                }`}
-                title={isVoiceListening ? 'Stop Voice Command Listening' : 'Voice Command: Say "Open Rise" or "Set target to 10 minutes"'}
-              >
-                <Mic className={`w-3.5 h-3.5 ${isVoiceListening ? 'text-rose-400 animate-bounce' : 'text-cyan-400'}`} />
-                <span className="hidden xl:inline text-[10px] font-bold">
-                  {isVoiceListening ? 'MIC ACTIVE' : 'VOICE TRADING'}
-                </span>
-              </button>
+                  {/* Mode Switcher */}
+                  <div className="grid grid-cols-2 gap-1 surface-muted p-1 rounded-lg border border-theme">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (userProfile) void updateAccountMode('DEMO');
+                        const demoAcc = linkedAccounts.find((a) => a.isVirtual);
+                        if (demoAcc) void derivWS.switchAccount(demoAcc);
+                        setIsAccountMenuOpen(false);
+                        sound.play('toggle');
+                      }}
+                      className={`min-h-[36px] rounded-md font-mono font-bold text-[11px] cursor-pointer transition-colors ${
+                        !isReal
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          : 'text-theme-secondary hover:text-theme-primary'
+                      }`}
+                    >
+                      DEMO
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (userProfile) void updateAccountMode('REAL');
+                        const realAcc = linkedAccounts.find((a) => !a.isVirtual);
+                        if (realAcc) void derivWS.switchAccount(realAcc);
+                        setIsAccountMenuOpen(false);
+                        sound.play('toggle');
+                      }}
+                      className={`min-h-[36px] rounded-md font-mono font-bold text-[11px] cursor-pointer transition-colors ${
+                        isReal
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                          : 'text-theme-secondary hover:text-theme-primary'
+                      }`}
+                    >
+                      REAL
+                    </button>
+                  </div>
 
-              {/* Audio Chime */}
-              <button
-                onClick={toggleSound}
-                className="p-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
-                title="Audio Sound Effects"
-              >
-                {audioEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-              </button>
+                  {/* Linked Deriv Accounts */}
+                  {linkedAccounts.length > 0 && (
+                    <div className="space-y-1 max-h-40 overflow-y-auto">
+                      <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-theme-muted">
+                        Deriv Accounts
+                      </div>
+                      {linkedAccounts.map((acc) => {
+                        const isActive = acc.account === loginid;
+                        return (
+                          <button
+                            key={acc.account}
+                            type="button"
+                            onClick={() => {
+                              void derivWS.switchAccount(acc);
+                              setIsAccountMenuOpen(false);
+                              sound.play('trade');
+                            }}
+                            className={`w-full min-h-[36px] px-2.5 py-1.5 rounded-lg flex items-center justify-between font-mono text-xs cursor-pointer transition-colors ${
+                              isActive
+                                ? 'bg-cyan-500/15 text-cyan-400 border border-cyan-500/40 font-bold'
+                                : 'text-theme-secondary hover:surface-elevated'
+                            }`}
+                          >
+                            <span className="truncate">{acc.account}</span>
+                            <span className={acc.isVirtual ? 'text-amber-400 text-[10px]' : 'text-rose-400 text-[10px]'}>
+                              {acc.isVirtual ? 'DEMO' : 'REAL'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Connection & Auth Actions */}
+                  <div className="pt-1 border-t border-theme space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAccountMenuOpen(false);
+                        onOpenTokenModal();
+                      }}
+                      className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-theme-primary hover:surface-elevated transition-colors cursor-pointer"
+                    >
+                      <Key className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>{isAuthorized ? 'Manage Deriv Connection' : 'Connect Deriv Account'}</span>
+                    </button>
+
+                    {!(user || userProfile) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAccountMenuOpen(false);
+                          onOpenAuthModal();
+                        }}
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-emerald-400 hover:surface-elevated transition-colors cursor-pointer"
+                      >
+                        <User className="w-3.5 h-3.5" />
+                        <span>Sign In for Cloud Sync</span>
+                      </button>
+                    )}
+
+                    {(user || userProfile || isAuthorized) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (user || userProfile) logout();
+                          derivWS.logout();
+                          setIsAccountMenuOpen(false);
+                          sound.play('click');
+                        }}
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Disconnect / Sign Out</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
+          </div>
 
-            {/* 10-Min Auto-Sync Indicator & Instant Trigger */}
+          {/* Zone 2: Desktop 5 Primary Destinations */}
+          <nav
+            className="hidden md:flex items-center p-1 surface-card rounded-xl border border-theme text-xs font-medium"
+            aria-label="Primary views"
+          >
+            {PRIMARY_TABS.map(({ id, label, Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    onTabChange(id);
+                    triggerHaptic('light');
+                  }}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer ${
+                    active
+                      ? 'bg-cyan-500/15 text-cyan-400 border border-cyan-500/40 font-semibold'
+                      : 'text-theme-secondary hover:text-theme-primary hover:surface-elevated border border-transparent'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: Quick Operational Controls & Menus */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Autonomous Bot Toggle */}
             <button
+              type="button"
               onClick={() => {
-                if (onTriggerAutoSync) {
-                  onTriggerAutoSync();
-                } else {
-                  autoSyncEngine.triggerSync();
-                }
-                sound.play('click');
+                onToggleBot();
+                triggerHaptic('medium');
               }}
-              disabled={syncState.isSyncing}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold transition-all border shadow-sm ${
-                syncState.isSyncing
-                  ? 'bg-amber-500/25 text-amber-300 border-amber-500/60 animate-pulse'
-                  : 'bg-amber-950/40 hover:bg-amber-900/50 text-amber-300 border-amber-600/40 hover:border-amber-400'
+              className={`min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold transition-colors flex items-center gap-1.5 border cursor-pointer ${
+                botEnabled || isAutonomousRunning
+                  ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                  : 'surface-card text-theme-secondary border-theme hover:text-theme-primary'
               }`}
-              title={`Firebase Sync: ${cloudSyncStatus.status} (${cloudSyncStatus.pendingCount} pending) • Click to Sync Now`}
+              title={botEnabled ? 'Pause autonomous trading' : 'Start autonomous trading'}
             >
-              <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${syncState.isSyncing ? 'animate-spin' : ''}`} />
-              <span className="hidden xl:inline text-[10px] text-amber-400/80">
-                {cloudSyncStatus.status === 'SYNCED'
-                  ? 'CLOUD SYNCED'
-                  : cloudSyncStatus.status === 'PENDING_SYNC'
-                  ? `PENDING (${cloudSyncStatus.pendingCount})`
-                  : cloudSyncStatus.status === 'SYNC_FAILED'
-                  ? 'SYNC RETRY'
-                  : 'LOCAL-ONLY'}
-              </span>
-              <span className="text-[11px] font-mono font-bold">
-                {syncState.isSyncing
-                  ? 'SYNCING...'
-                  : `${Math.floor(syncState.nextSyncSeconds / 60)}:${(syncState.nextSyncSeconds % 60).toString().padStart(2, '0')}`}
-              </span>
+              <Bot className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">BOT:</span>
+              <span>{botEnabled || isAutonomousRunning ? 'ON' : 'OFF'}</span>
             </button>
 
-            {/* Settings Trigger */}
+            {/* Command Palette (Desktop + Tablet) */}
+            {onOpenCommandPalette && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenCommandPalette();
+                  sound.play('click');
+                }}
+                className="hidden sm:flex min-h-[38px] px-2.5 py-1.5 rounded-xl surface-card border border-theme text-xs text-theme-secondary hover:text-theme-primary items-center gap-1.5 cursor-pointer"
+                title="Command Palette (Ctrl/Cmd + K)"
+                aria-label="Open Command Palette"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline text-[11px] font-mono text-theme-muted">⌘K</span>
+              </button>
+            )}
+
+            {/* Activity Center / Alerts */}
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenActivityCenter) onOpenActivityCenter();
+                else if (onOpenAlertsModal) onOpenAlertsModal();
+                sound.play('click');
+              }}
+              className="relative min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl surface-card border border-theme text-theme-secondary hover:text-theme-primary cursor-pointer"
+              title="Activity Center & Market Alerts"
+              aria-label="Activity Center & Alerts"
+            >
+              <Bell className="w-4 h-4" />
+              {alertIndicatorCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 font-mono font-bold text-[9px] flex items-center justify-center tabular-nums">
+                  {alertIndicatorCount > 9 ? '9+' : alertIndicatorCount}
+                </span>
+              )}
+            </button>
+
+            {/* Quick Settings */}
             {onOpenQuickSettings && (
               <button
+                type="button"
                 onClick={() => {
                   onOpenQuickSettings();
                   sound.play('click');
                 }}
-                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold font-mono bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-500/50 hover:border-cyan-400 transition-all shadow-sm shadow-cyan-950/40 active:scale-95"
-                title="Quick Execution, AI Gate & Stake Settings"
+                className="hidden sm:flex min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold surface-card border border-theme text-cyan-400 hover:surface-elevated items-center gap-1.5 cursor-pointer"
+                title="Quick Trade & Safeguard Controls"
                 aria-label="Quick Settings"
               >
-                <Sliders className="w-3.5 h-3.5 text-cyan-400" />
-                <span className="hidden sm:inline text-[11px] sm:text-xs font-bold tracking-tight">QUICK</span>
+                <Sliders className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">Quick</span>
               </button>
             )}
 
-            {/* Full Slide-Out Settings Drawer Trigger */}
+            {/* Unified Tools Dropdown */}
+            <div className="relative" ref={toolsMenuRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsToolsMenuOpen((v) => !v);
+                  sound.play('click');
+                }}
+                className="min-h-[38px] px-2.5 py-1.5 rounded-xl surface-card border border-theme text-xs font-semibold text-theme-secondary hover:text-theme-primary flex items-center gap-1 cursor-pointer"
+                title="Workspace Tools, Audio & Reports"
+                aria-expanded={isToolsMenuOpen}
+                aria-label="Open Tools menu"
+              >
+                <Wrench className="w-3.5 h-3.5 text-cyan-400" />
+                <span className="hidden xl:inline">Tools</span>
+                <ChevronDown className="w-3 h-3" />
+              </button>
+
+              {isToolsMenuOpen && (
+                <div className="absolute top-full right-0 mt-1.5 w-72 surface-card border border-theme rounded-2xl shadow-2xl p-2 z-50 text-xs space-y-1">
+                  {/* Audio & Voice Quick Bar */}
+                  <div className="flex items-center gap-1 p-1 surface-muted rounded-xl border border-theme mb-1.5">
+                    <button
+                      type="button"
+                      onClick={toggleVoice}
+                      className={`flex-1 min-h-[34px] px-2 rounded-lg flex items-center justify-center gap-1.5 font-mono text-[11px] cursor-pointer ${
+                        voiceState.isEnabled ? 'text-cyan-400 surface-card' : 'text-theme-muted'
+                      }`}
+                    >
+                      <Headphones className="w-3.5 h-3.5" />
+                      {voiceState.isSpeaking ? (
+                        <VoiceWaveform barCount={4} height="xs" color="cyan" active speedMultiplier={voiceState.rateMultiplier} />
+                      ) : (
+                        <span>{voiceState.isEnabled ? 'Voice ON' : 'Muted'}</span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleVoiceCommand}
+                      className={`flex-1 min-h-[34px] px-2 rounded-lg flex items-center justify-center gap-1.5 font-mono text-[11px] cursor-pointer ${
+                        isVoiceListening ? 'bg-rose-500/20 text-rose-400' : 'text-theme-secondary hover:surface-card'
+                      }`}
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>{isVoiceListening ? 'Listening' : 'Mic Cmd'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleSound}
+                      className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-theme-secondary hover:surface-card cursor-pointer"
+                      aria-label="Toggle Sound Effects"
+                    >
+                      {audioEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+
+                  {onOpenCommandPalette && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        onOpenCommandPalette();
+                      }}
+                      className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Search className="w-4 h-4 text-cyan-400" />
+                        Command Palette
+                      </span>
+                      <span className="font-mono text-[10px] text-theme-muted">⌘K</span>
+                    </button>
+                  )}
+
+                  {onOpenBrainModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        onOpenBrainModal();
+                      }}
+                      className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Brain className="w-4 h-4 text-purple-400" />
+                        Brain Anatomy
+                      </span>
+                      <span className="text-[10px] text-theme-muted">Cognitive</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsToolsMenuOpen(false);
+                      onOpenSubAgentModal();
+                    }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Bot className="w-4 h-4 text-cyan-400" />
+                      Subagent Editor
+                    </span>
+                    <span className="text-[10px] text-theme-muted">Rules</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsToolsMenuOpen(false);
+                      onOpenEvolutionModal();
+                    }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-emerald-400" />
+                      Strategy Evolution
+                    </span>
+                    <span className="text-[10px] text-theme-muted">Weights</span>
+                  </button>
+
+                  <div className="border-t border-theme my-1" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsToolsMenuOpen(false);
+                      onOpenGoogleDocsModal();
+                    }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileCode className="w-4 h-4 text-blue-400" />
+                      Google Docs Reports
+                    </span>
+                  </button>
+
+                  {onOpenGoogleKeepModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        onOpenGoogleKeepModal();
+                      }}
+                      className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-amber-400" />
+                        Google Keep Notes
+                      </span>
+                    </button>
+                  )}
+
+                  {onOpenAuditLogModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        onOpenAuditLogModal();
+                      }}
+                      className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-theme-secondary" />
+                        Structured Audit Log
+                      </span>
+                    </button>
+                  )}
+
+                  {onOpenAlertsModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        onOpenAlertsModal();
+                      }}
+                      className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Bell className="w-4 h-4 text-amber-400" />
+                        Alert Rules
+                      </span>
+                      <span className="font-mono text-[10px] text-theme-muted tabular-nums">
+                        {activeAlertsCount}
+                      </span>
+                    </button>
+                  )}
+
+                  <div className="border-t border-theme my-1" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onTriggerAutoSync) onTriggerAutoSync();
+                      else autoSyncEngine.triggerSync();
+                      sound.play('click');
+                    }}
+                    disabled={syncState.isSyncing}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <RefreshCw className={`w-4 h-4 text-amber-400 ${syncState.isSyncing ? 'animate-spin' : ''}`} />
+                      <span>Cloud Sync Now</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-theme-muted">
+                      {cloudSyncStatus.status === 'SYNCED'
+                        ? 'Synced'
+                        : cloudSyncStatus.status === 'PENDING_SYNC'
+                          ? `${cloudSyncStatus.pendingCount} pending`
+                          : cloudSyncStatus.status === 'SYNC_FAILED'
+                            ? 'Retry'
+                            : 'Local'}
+                    </span>
+                  </button>
+
+                  {onOpenTheme && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        onOpenTheme();
+                      }}
+                      className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Palette className="w-4 h-4 text-pink-400" />
+                        Visual Themes
+                      </span>
+                      <span className="text-[10px] text-theme-muted">6 Themes</span>
+                    </button>
+                  )}
+
+                  {onOpenFullscreenWorkspace && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        onOpenFullscreenWorkspace();
+                      }}
+                      className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Maximize2 className="w-4 h-4 text-cyan-400" />
+                        Fullscreen Terminal
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsToolsMenuOpen(false);
+                      if (onOpenTourModal) onOpenTourModal();
+                      else onOpenHelpModal();
+                    }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between text-theme-primary hover:surface-elevated cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <HelpCircle className="w-4 h-4 text-cyan-400" />
+                      Platform Tour &amp; Help
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Settings Trigger */}
             {onOpenSettings && (
               <button
+                type="button"
                 onClick={() => {
                   onOpenSettings();
                   sound.play('click');
                 }}
-                className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-cyan-400 border border-slate-800 transition-colors shadow-sm"
-                title="Open Configuration Hub Drawer (AI Keys, Models, Risk, Connection)"
-                aria-label="Open Settings Drawer"
+                className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl surface-card border border-theme text-theme-secondary hover:text-cyan-400 transition-colors cursor-pointer"
+                title="Open Terminal Settings"
+                aria-label="Open Settings"
               >
                 <Settings className="w-4 h-4" />
               </button>
             )}
 
-            {/* Authenticated User Profile & Logout (Desktop + Mobile) */}
-            {user || userProfile || isAuthorized ? (
-              <div className="flex items-center gap-1.5 sm:gap-2 bg-slate-900 border border-slate-800 rounded-xl px-2 sm:px-3 py-1 sm:py-1.5 shadow-sm">
-                {(user?.photoURL || userProfile?.photoURL) ? (
-                  <img
-                    src={(user?.photoURL || userProfile?.photoURL)!}
-                    alt="Avatar"
-                    className="w-6 h-6 rounded-full object-cover border border-emerald-500/40 shrink-0"
-                  />
-                ) : (
-                  <div className="w-6 h-6 rounded-full bg-gradient-to-br from-emerald-500/30 to-teal-500/30 text-emerald-300 border border-emerald-500/50 flex items-center justify-center text-xs font-bold font-mono shrink-0">
-                    {(user?.displayName || userProfile?.displayName || user?.email || loginid || 'U')[0].toUpperCase()}
-                  </div>
-                )}
-                <div className="flex flex-col text-left">
-                  <span className="text-[11px] sm:text-xs font-bold text-slate-200 truncate max-w-[76px] sm:max-w-[120px]">
-                    {user?.displayName || userProfile?.displayName || user?.email || loginid || 'Deriv Operator'}
-                  </span>
-                  <span className="text-[9px] sm:text-[10px] font-mono text-emerald-400 flex items-center gap-1">
-                    <span className={`w-1.5 h-1.5 rounded-full animate-pulse ${isReal ? 'bg-rose-400' : 'bg-emerald-400'}`} />
-                    <span className="truncate max-w-[110px]">
-                      {loginid ? `${loginid} • ` : ''}
-                      {isReal ? 'REAL' : 'DEMO'} • ${balance.toFixed(2)}
-                    </span>
-                  </span>
-                </div>
-                <button
-                  onClick={() => {
-                    if (user || userProfile) logout();
-                    derivWS.logout();
-                    sound.play('click');
-                  }}
-                  className="p-1 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors ml-0.5"
-                  title="Sign Out / Logout"
-                  aria-label="Logout"
-                >
-                  <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-400" />
-                </button>
-              </div>
-            ) : (
+            {/* Single Connect CTA when disconnected */}
+            {!isAuthorized && (
               <button
-                onClick={onOpenAuthModal}
-                className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-[11px] sm:text-xs font-semibold shadow-sm font-mono"
+                type="button"
+                onClick={() => {
+                  onOpenTokenModal();
+                  sound.play('click');
+                }}
+                className="hidden sm:flex min-h-[38px] items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/40 transition-colors cursor-pointer"
+                title="Connect Deriv Demo or Real Account"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                <span>SIGN IN</span>
+                <span>Connect</span>
               </button>
             )}
           </div>
         </div>
 
-        {/* Mobile Navigation Pills Row (Shown on < 768px) */}
-        <div className="flex md:hidden items-center justify-between gap-1 p-1 bg-slate-900/90 rounded-xl border border-slate-800 text-xs font-medium">
-          <button
-            onClick={() => onTabChange('terminal')}
-            className={`flex-1 py-1 rounded-lg text-center font-mono font-bold transition-all text-[11px] flex items-center justify-center gap-1 ${
-              activeTab === 'terminal'
-                ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Activity className="w-3 h-3" />
-            <span>Terminal</span>
-          </button>
-          <button
-            onClick={() => onTabChange('analytics')}
-            className={`flex-1 py-1 rounded-lg text-center font-mono font-bold transition-all text-[11px] flex items-center justify-center gap-1 ${
-              activeTab === 'analytics'
-                ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Zap className="w-3 h-3" />
-            <span>Analytics</span>
-          </button>
-          <button
-            onClick={() => onTabChange('markets')}
-            className={`flex-1 py-1 rounded-lg text-center font-mono font-bold transition-all text-[11px] flex items-center justify-center gap-1 ${
-              activeTab === 'markets'
-                ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <BarChart3 className="w-3 h-3" />
-            <span>Markets</span>
-          </button>
-          <button
-            onClick={() => onTabChange('blackbox')}
-            className={`flex-1 py-1 rounded-lg text-center font-mono font-bold transition-all text-[11px] flex items-center justify-center gap-1 ${
-              activeTab === 'blackbox'
-                ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Brain className="w-3 h-3" />
-            <span>Blackbox</span>
-          </button>
-          <button
-            onClick={() => onTabChange('copilot')}
-            className={`flex-1 py-1 rounded-lg text-center font-mono font-bold transition-all text-[11px] flex items-center justify-center gap-1 ${
-              activeTab === 'copilot'
-                ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Sparkles className="w-3 h-3" />
-            <span>Copilot</span>
-          </button>
-        </div>
+        {/* Mobile Navigation Strip (<768px) with >=44px touch targets */}
+        <nav
+          className="flex md:hidden items-center gap-1 p-1 surface-card rounded-xl border border-theme"
+          aria-label="Mobile navigation"
+        >
+          {PRIMARY_TABS.map(({ id, label, Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  onTabChange(id);
+                  triggerHaptic('light');
+                }}
+                className={`flex-1 min-h-[42px] px-1.5 py-1 rounded-lg text-[11px] font-semibold flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-cyan-500 text-slate-950 font-bold'
+                    : 'text-theme-secondary hover:text-theme-primary'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span className="truncate max-w-full">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
     </header>
   );

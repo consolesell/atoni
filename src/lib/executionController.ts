@@ -20,6 +20,7 @@ import { TradeProposalQuote } from './riskEngine';
 import { acde, toDerivDurationUnit } from './adaptiveDurationEngine';
 import { sanitizeForPersistence } from './securitySanitizer';
 import { balanceManager as defaultBalanceManager } from './balanceManager';
+import { isOpenTrade, normalizeContractId } from './contractLifecycle';
 import { intelligenceManager as defaultIntelligenceManager } from './intelligenceManager';
 import { symbolIntelligenceEngine as defaultSymbolIntelligenceEngine } from './symbolIntelligenceEngine';
 
@@ -590,7 +591,12 @@ export class ExecutionController {
         currency: balanceSnapshot.currency,
       });
 
-      this.reconciler.markIntentConfirmed(intentId, buyResult.contract_id);
+      const canonicalContractId = normalizeContractId(buyResult.contract_id);
+      if (!canonicalContractId) {
+        throw new Error('Broker buy confirmation returned an empty contract_id.');
+      }
+
+      this.reconciler.markIntentConfirmed(intentId, canonicalContractId);
       if (this.broker.subscribeOpenContract) {
         void this.broker.subscribeOpenContract(buyResult.contract_id).catch(() => {});
       }
@@ -602,9 +608,15 @@ export class ExecutionController {
         quote.dateStartMs ??
         (buyResult.start_time ? buyResult.start_time * 1000 : Date.now());
       const brokerConfirmedExpiryMs = quote.dateExpiryMs;
+      const rotCtx = defaultSymbolIntelligenceEngine.getActiveRotationContext();
+      const resolvedRotationId =
+        request.rotationId ??
+        (rotCtx.symbol === request.symbol && rotCtx.rotationId ? rotCtx.rotationId : undefined);
+      const resolvedSessionId = request.sessionId ?? rotCtx.sessionId ?? undefined;
+      const resolvedAccountId = selectedAccountId || authSession.accountId || authSession.loginid || undefined;
 
       const tradeRecord: TradeRecord = {
-        id: String(buyResult.contract_id),
+        id: canonicalContractId,
         contract_id: buyResult.contract_id,
         proposalId: quote.proposalId,
         timestamp: new Date().toISOString(),
@@ -637,12 +649,18 @@ export class ExecutionController {
         isSniperTrade: request.isSniperTrade,
         confluenceScore: request.confluenceScore,
         entryPrice: quote.spot ?? 0,
+        entrySpot: quote.spot,
         dateStart: buyResult.start_time,
         dateExpiry: brokerConfirmedExpiryMs ? Math.round(brokerConfirmedExpiryMs / 1000) : undefined,
         isDerivRealTime: true,
         status: 'open',
         strategyVersion: request.strategyVersion || cfg.activeStrategyVersion,
         executionSource: request.source,
+        rotationId: resolvedRotationId,
+        sessionId: resolvedSessionId,
+        accountId: resolvedAccountId,
+        syncStatus: 'LOCAL_ONLY',
+        lastUpdatedAt: Date.now(),
         trailingStopEnabled: request.trailingStopEnabled ?? cfg.trailingStop.enabled,
         takeProfitEnabled: request.takeProfitEnabled,
         takeProfitAmount: request.takeProfitAmount,
@@ -743,7 +761,7 @@ export class ExecutionController {
   public async executeSell(request: SellExecutionRequest): Promise<SellExecutionResult> {
     const now = request.now ?? Date.now();
     const { trade } = request;
-    const contractId = trade.contract_id;
+    const contractId = normalizeContractId(trade.contract_id);
 
     if (!contractId) {
       return {
@@ -754,7 +772,7 @@ export class ExecutionController {
       };
     }
 
-    if (trade.result !== 'PENDING') {
+    if (!isOpenTrade(trade)) {
       return {
         sold: false,
         contractId,

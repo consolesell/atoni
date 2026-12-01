@@ -28,6 +28,9 @@ import { loadChartDrawings, saveChartDrawings, syncChartDrawingsFromFirestore, F
 import { sound } from '../lib/soundEngine';
 import { generateAgentChartDrawings } from '../lib/agentChartTools';
 import { AgentChartToolsConfig, DEFAULT_AGENT_CHART_CONFIG, SniperConfluenceResult } from '../types/sniper';
+import { isOpenTrade, isWinningTrade } from '../lib/contractLifecycle';
+import { useTheme } from '../context/ThemeContext';
+import { formatMoney, formatSignedMoney, stepStake } from '../lib/currency';
 
 /**
  * High-reliability numerical formatter for chart rendering to strictly prevent
@@ -86,6 +89,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   sniperSetup,
   onOpenQuickSettings,
 }) => {
+  const { theme } = useTheme();
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dimsRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -277,12 +281,13 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       const chartHeight = height - padding.top - padding.bottom;
       const chartWidth = width - padding.left - padding.right;
 
-      // Canvas background
-      ctx.fillStyle = '#090d16';
+      // Theme-aware canvas background
+      const isDarkTheme = theme.isDark;
+      ctx.fillStyle = theme.bgApp || '#090d16';
       ctx.fillRect(0, 0, width, height);
 
       if (!candles || candles.length === 0) {
-        ctx.fillStyle = '#64748b';
+        ctx.fillStyle = theme.textMuted || '#64748b';
         ctx.font = '11px JetBrains Mono, monospace';
         ctx.textAlign = 'center';
         ctx.fillText('Synchronizing live ticks & candles...', width / 2, height / 2);
@@ -371,11 +376,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         return padding.top + chartHeight - ((price - minPrice) / priceRange) * chartHeight;
       };
 
-    // Horizontal Price Grid & Labels
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
+    // Horizontal Price Grid & Labels (theme-aware)
+    ctx.strokeStyle = isDarkTheme ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.08)';
     ctx.lineWidth = 1;
     ctx.font = `${isSmall ? '9px' : '11px'} JetBrains Mono, monospace`;
-    ctx.fillStyle = '#64748b';
+    ctx.fillStyle = isDarkTheme ? (theme.textSecondary || '#94a3b8') : '#475569';
 
     const gridSteps = isSmall ? 4 : 6;
     for (let i = 0; i <= gridSteps; i++) {
@@ -778,7 +783,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 9px JetBrains Mono, monospace';
         ctx.fillText(
-          `${isCall ? '▲ CALL' : '▼ PUT'} $${safeFixed(trade.amount, 0)}`,
+          `${isCall ? '▲ CALL' : '▼ PUT'} ${formatMoney(trade.amount, currency, { decimals: 0 })}`,
           padding.left + 8,
           yEntry + 4
         );
@@ -807,9 +812,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
             ctx.fillStyle = '#0f172a';
             ctx.font = 'bold 8.5px JetBrains Mono, monospace';
-            const lockedTxt = trade.lockedInProfit && trade.lockedInProfit > 0 ? ` +$${safeFixed(trade.lockedInProfit, 1)}` : '';
+            const lockedTxt = trade.lockedInProfit && trade.lockedInProfit > 0 ? ` ${formatSignedMoney(trade.lockedInProfit, currency, { decimals: 1 })}` : '';
             ctx.fillText(
-              `🛡️ TSL ${safeFixed(trade.currentTrailingStopPrice, decimals >= 3 ? 2 : decimals)}${lockedTxt}`,
+              `TSL ${safeFixed(trade.currentTrailingStopPrice, decimals >= 3 ? 2 : decimals)}${lockedTxt}`,
               padding.left + 7,
               yTSL + 4
             );
@@ -825,7 +830,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             : -trade.amount;
         const isITM = livePnl >= 0;
         const tagWidth = isSmall ? 68 : 82;
-        const pnlText = `${isITM ? '▲ +' : '▼ -'}$${safeFixed(Math.abs(livePnl), 2)}${trade.isDerivRealTime ? ' • D' : ''}`;
+        const pnlText = `${isITM ? '▲' : '▼'} ${formatSignedMoney(livePnl, currency)}${trade.isDerivRealTime ? ' · D' : ''}`;
 
         ctx.fillStyle = isITM ? '#059669' : '#dc2626';
         ctx.fillRect(width - padding.right + 2, yEntry - 9, tagWidth, 18);
@@ -960,7 +965,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           .slice(0, 16);
 
         symbolClosed.forEach((trade) => {
-          const isWin = trade.result === 'WIN' || trade.profit > 0;
+          const isWin = isWinningTrade(trade);
           const isCall = trade.decision.includes('BUY') || trade.decision.includes('CALL');
           const color = isWin ? '#10b981' : '#f43f5e';
           const tradeEpoch = Math.floor(new Date(trade.timestamp).getTime() / 1000);
@@ -1120,7 +1125,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             );
             const midY = Math.min(yEntry, yExit) - 15;
 
-            const outcomeLabel = `${isWin ? '✔ WIN' : '✖ LOSS'} ${trade.profit >= 0 ? '+' : ''}$${safeFixed(trade.profit, 2)}`;
+            const outcomeLabel = `${isWin ? 'WIN' : 'LOSS'} ${formatSignedMoney(trade.profit, currency)}`;
             const pillW = isSmall ? 76 : 84;
             ctx.fillStyle = isWin ? 'rgba(5, 150, 105, 0.95)' : 'rgba(225, 29, 72, 0.95)';
             ctx.strokeStyle = '#ffffff';
@@ -1487,7 +1492,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       ctx.stroke();
 
       // Optimal Entry Tag
-      const entryText = `🎯 SNIPER ENTRY: $${safeFixed(sniperSetup.optimalEntryPrice, decimals)} (${sniperSetup.score}%)`;
+      const entryText = `SNIPER ENTRY: ${safeFixed(sniperSetup.optimalEntryPrice, decimals)} (${sniperSetup.score}%)`;
       ctx.font = 'bold 8.5px JetBrains Mono, monospace';
       const entryW = ctx.measureText(entryText).width + 12;
       ctx.fillStyle = 'rgba(8, 51, 68, 0.95)';
@@ -1509,7 +1514,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       ctx.lineTo(padding.left + chartWidth, yTP);
       ctx.stroke();
 
-      const tpText = `🎯 SNIPER TP: $${safeFixed(sniperSetup.takeProfitPrice, decimals)} (+1.8 ATR | R:R ${sniperSetup.riskRewardRatio || 1.8}:1)`;
+      const tpText = `SNIPER TP: ${safeFixed(sniperSetup.takeProfitPrice, decimals)} (+1.8 ATR | R:R ${sniperSetup.riskRewardRatio || 1.8}:1)`;
       const tpW = ctx.measureText(tpText).width + 12;
       ctx.fillStyle = 'rgba(6, 78, 59, 0.95)';
       ctx.strokeStyle = '#10b981';
@@ -1530,7 +1535,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       ctx.lineTo(padding.left + chartWidth, ySL);
       ctx.stroke();
 
-      const slText = `🛑 SNIPER SL: $${safeFixed(sniperSetup.stopLossPrice, decimals)} (-0.75 ATR)`;
+      const slText = `SNIPER SL: ${safeFixed(sniperSetup.stopLossPrice, decimals)} (-0.75 ATR)`;
       const slW = ctx.measureText(slText).width + 12;
       ctx.fillStyle = 'rgba(127, 29, 29, 0.95)';
       ctx.strokeStyle = '#ef4444';
@@ -1737,8 +1742,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       if (hoveredTradeHit) {
         const t = hoveredTradeHit.trade;
         const isCall = t.decision.includes('BUY') || t.decision.includes('CALL');
-        const isWin = t.result === 'WIN' || t.profit > 0;
-        const statusColor = t.result === 'PENDING' ? (isCall ? '#10b981' : '#f43f5e') : isWin ? '#10b981' : '#f43f5e';
+        const isWin = isWinningTrade(t);
+        const isTradeOpen = isOpenTrade(t);
+        const statusColor = isTradeOpen ? (isCall ? '#10b981' : '#f43f5e') : isWin ? '#10b981' : '#f43f5e';
         const cardW = isSmall ? 180 : 210;
         const cardH = 92;
         const cardX = Math.max(padding.left + 6, Math.min(padding.left + chartWidth - cardW - 6, x + 12));
@@ -1760,15 +1766,15 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
         ctx.fillStyle = statusColor;
         ctx.font = 'bold 8.5px JetBrains Mono, monospace';
-        const statusText = t.result === 'PENDING' ? `ACTIVE (${hoveredTradeHit.label})` : `${t.result} (${hoveredTradeHit.label})`;
+        const statusText = isTradeOpen ? `ACTIVE (${hoveredTradeHit.label})` : `${t.result} (${hoveredTradeHit.label})`;
         ctx.fillText(statusText, cardX + 8, cardY + 30);
 
         ctx.fillStyle = '#94a3b8';
         ctx.font = '8.5px JetBrains Mono, monospace';
-        const pnlStr = t.result === 'PENDING'
-          ? (isCall ? (currentPrice > t.entryPrice ? `+$${safeFixed(t.amount * 0.95, 2)} (ITM)` : `-$${safeFixed(t.amount, 2)} (OTM)`) : (currentPrice < t.entryPrice ? `+$${safeFixed(t.amount * 0.95, 2)} (ITM)` : `-$${safeFixed(t.amount, 2)} (OTM)`))
-          : `${t.profit >= 0 ? '+' : ''}$${safeFixed(t.profit, 2)}`;
-        ctx.fillText(`Stake: $${safeFixed(t.amount, 2)} | PnL: ${pnlStr}`, cardX + 8, cardY + 44);
+        const pnlStr = isTradeOpen
+          ? (isCall ? (currentPrice > t.entryPrice ? `${formatSignedMoney(t.amount * 0.95, currency)} (est.)` : `${formatSignedMoney(-t.amount, currency)}`) : (currentPrice < t.entryPrice ? `${formatSignedMoney(t.amount * 0.95, currency)} (est.)` : `${formatSignedMoney(-t.amount, currency)}`))
+          : formatSignedMoney(t.profit, currency);
+        ctx.fillText(`Stake: ${formatMoney(t.amount, currency)} | PnL: ${pnlStr}`, cardX + 8, cardY + 44);
         ctx.fillText(`Entry: ${safeFixed(t.entryPrice, decimals)} | Exit: ${safeFixed(t.exitPrice ?? currentPrice, decimals)}`, cardX + 8, cardY + 58);
         ctx.fillText(`Strategy: ${t.agent || 'Consensus'}`, cardX + 8, cardY + 72);
         ctx.fillText(`Time: ${new Date(t.timestamp).toLocaleTimeString()}`, cardX + 8, cardY + 84);
@@ -1856,6 +1862,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     onExecuteTrade,
     granularity,
     symbol,
+    theme,
+    currency,
+    showSniperOverlay,
+    agentToolsConfig,
+    agentDrawings,
   ]);
 
   // Continuous live render effect
@@ -2071,26 +2082,26 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
   return (
     <div
-      className={`flex flex-col bg-slate-900/90 border border-slate-800 rounded-2xl shadow-xl backdrop-blur-md overflow-hidden transition-all duration-200 ${
-        isFullscreen ? 'fixed inset-0 z-50 rounded-none border-none bg-slate-950 h-dvh w-screen' : 'w-full'
+      className={`flex flex-col surface-card border border-theme rounded-2xl shadow-sm overflow-hidden transition-all duration-200 ${
+        isFullscreen ? 'fixed inset-0 z-50 rounded-none border-none surface-app h-dvh w-screen' : 'w-full'
       }`}
     >
       {/* Fullscreen Header (Only shown when Fullscreen is active) */}
       {isFullscreen && (
-        <div className="flex items-center justify-between px-3 py-2 bg-slate-950 border-b border-slate-800/80 shrink-0">
+        <div className="flex items-center justify-between px-3 py-2 surface-app border-b border-theme shrink-0">
           <div className="flex items-center gap-2">
             <button
               onClick={() => setIsFullscreen(false)}
-              className="p-2 -ml-1 text-slate-400 hover:text-white rounded-lg active:bg-slate-800"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center text-theme-secondary hover:text-theme-primary rounded-lg hover:surface-elevated cursor-pointer"
               aria-label="Exit Fullscreen"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
             <div className="flex flex-col">
-              <span className="font-extrabold text-xs tracking-wider text-slate-100 font-sans uppercase">
+              <span className="font-extrabold text-xs tracking-wider text-theme-primary font-sans uppercase">
                 {symbol}
               </span>
-              <span className="text-[10px] text-cyan-400 font-mono font-bold">
+              <span className="text-[11px] text-cyan-400 font-mono font-bold tabular-nums">
                 {safeFixed(currentPrice, decimals)}
               </span>
             </div>
@@ -2103,16 +2114,16 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                   onOpenQuickSettings();
                   sound.play('click');
                 }}
-                className="px-2.5 py-1.5 text-xs font-mono font-bold bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/40 text-cyan-300 rounded-lg flex items-center gap-1"
+                className="min-h-[38px] px-2.5 py-1.5 text-xs font-mono font-semibold surface-card border border-theme text-cyan-400 rounded-lg flex items-center gap-1 cursor-pointer"
                 title="Quick Settings"
               >
                 <Settings className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Settings</span>
+                <span className="hidden sm:inline">Quick Settings</span>
               </button>
             )}
             <button
               onClick={() => setIsFullscreen(false)}
-              className="px-3 py-1.5 text-xs font-mono font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg flex items-center gap-1"
+              className="min-h-[38px] px-3 py-1.5 text-xs font-mono font-semibold surface-elevated border border-theme text-theme-primary rounded-lg flex items-center gap-1 cursor-pointer"
             >
               <Minimize2 className="w-3.5 h-3.5" />
               <span>Exit</span>
@@ -2121,21 +2132,22 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         </div>
       )}
 
-      {/* Floating Compact Chart Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 py-2 bg-slate-950/70 border-b border-slate-800/60 text-xs shrink-0">
-        {/* Left: Timeframe pills */}
+      {/* Clean Grouped Chart Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 surface-muted border-b border-theme text-xs shrink-0">
+        {/* Group 1: Timeframes */}
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
           {timeframes.map((tf) => (
             <button
               key={tf.value}
+              type="button"
               onClick={() => {
                 onGranularityChange(tf.value);
                 sound.play('click');
               }}
-              className={`px-2 py-1 rounded-md font-mono text-[11px] font-semibold transition-all shrink-0 ${
+              className={`min-h-[34px] px-2.5 py-1 rounded-lg font-mono text-[11px] font-semibold transition-colors shrink-0 cursor-pointer ${
                 granularity === tf.value
-                  ? 'bg-cyan-500 text-slate-950 font-bold shadow-sm shadow-cyan-500/30'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                  ? 'bg-cyan-500 text-slate-950 font-bold'
+                  : 'text-theme-secondary hover:text-theme-primary hover:surface-card'
               }`}
             >
               {tf.label}
@@ -2143,321 +2155,135 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           ))}
         </div>
 
-        {/* Right: Actions (Quick Settings, Indicators, Draw, AI, Fullscreen, Refresh) */}
-        <div className="flex items-center gap-1 relative">
-          {/* Quick Settings Shortcut Button */}
-          {onOpenQuickSettings && (
-            <button
-              onClick={() => {
-                onOpenQuickSettings();
-                sound.play('click');
-              }}
-              className="px-2 py-1 rounded-md font-mono text-[11px] font-bold flex items-center gap-1 transition-all bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-500/50 hover:border-cyan-400 shadow-sm shadow-cyan-950/30 active:scale-95"
-              title="Open Quick Settings (Execution, AI Gate, Sizing & Sync)"
-              aria-label="Quick Settings"
-            >
-              <Settings className="w-3 h-3 text-cyan-400" />
-              <span className="hidden sm:inline">Settings</span>
-            </button>
-          )}
-
-          {/* Agent Tools Popover Trigger */}
+        {/* Group 2: Indicators & Overlays Popover, Draw, Agent Tools, Refresh, Fullscreen */}
+        <div className="flex items-center gap-1.5 relative">
+          {/* Indicators & Overlays Popover Trigger */}
           <button
+            type="button"
             onClick={() => {
-              setIsAgentToolsMenuOpen(!isAgentToolsMenuOpen);
-              setIsIndicatorsOpen(false);
+              setIsIndicatorsOpen((v) => !v);
               setIsDrawMenuOpen(false);
+              setIsAgentToolsMenuOpen(false);
             }}
-            className={`px-2 py-1 rounded-md font-mono text-[11px] font-medium flex items-center gap-1 transition-all ${
-              isAgentToolsMenuOpen || agentToolsConfig.enabled
-                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+            className={`min-h-[34px] px-2.5 py-1 rounded-lg font-mono text-[11px] font-medium flex items-center gap-1.5 transition-colors border cursor-pointer ${
+              isIndicatorsOpen
+                ? 'bg-cyan-500/15 text-cyan-400 border-cyan-500/40'
+                : 'surface-card text-theme-secondary hover:text-theme-primary border-theme'
             }`}
-            title="Trading Agents Autonomous Real-Time Chart Tools"
+            title="Toggle chart indicators and trade overlays"
+            aria-expanded={isIndicatorsOpen}
           >
-            <Bot className="w-3 h-3 text-purple-400" />
-            <span className="hidden sm:inline">Agent Tools</span>
-            {agentDrawings.length > 0 && (
-              <span className="px-1 rounded bg-purple-500/30 text-[9px] text-purple-300 font-bold">
-                {agentDrawings.length}
-              </span>
-            )}
+            <Layers className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Overlays</span>
+            <ChevronDown className="w-3 h-3" />
           </button>
-
-          {/* Sniper HUD Overlay Toggle */}
-          {sniperSetup && (
-            <button
-              onClick={() => {
-                setShowSniperOverlay(!showSniperOverlay);
-                sound.play('click');
-              }}
-              className={`px-2 py-1 rounded-md font-mono text-[11px] font-medium flex items-center gap-1 transition-all ${
-                showSniperOverlay
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                  : 'text-slate-500 hover:text-slate-300 hover:bg-slate-800/40 border border-transparent'
-              }`}
-              title="Toggle Real-Time Sniper Entry and Exit Target Projections"
-            >
-              <Crosshair className="w-3 h-3 text-cyan-400" />
-              <span className="hidden sm:inline">Sniper</span>
-              <span
-                className={`px-1 rounded text-[9px] font-bold ${
-                  sniperSetup.isPrimed
-                    ? 'bg-emerald-500/30 text-emerald-300 animate-pulse'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {sniperSetup.score}%
-              </span>
-            </button>
-          )}
-
-          {/* Segmented Indicator & Overlay Toolbar */}
-          <div className="flex items-center bg-slate-900/90 border border-slate-800 rounded-lg p-0.5 text-[11px] font-mono">
-            <button
-              type="button"
-              onClick={() => {
-                setShowMAs(!showMAs);
-                sound.play('click');
-              }}
-              className={`px-1.5 sm:px-2 py-0.5 rounded text-[10px] font-medium transition-all ${
-                showMAs ? 'bg-amber-500/20 text-amber-300 font-bold' : 'text-slate-500 hover:text-slate-300'
-              }`}
-              title="Toggle Moving Averages (14/50)"
-            >
-              MA
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowBB(!showBB);
-                sound.play('click');
-              }}
-              className={`px-1.5 sm:px-2 py-0.5 rounded text-[10px] font-medium transition-all ${
-                showBB ? 'bg-sky-500/20 text-sky-300 font-bold' : 'text-slate-500 hover:text-slate-300'
-              }`}
-              title="Toggle Bollinger Bands"
-            >
-              BB
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowRSI(!showRSI);
-                sound.play('click');
-              }}
-              className={`px-1.5 sm:px-2 py-0.5 rounded text-[10px] font-medium transition-all ${
-                showRSI ? 'bg-indigo-500/20 text-indigo-300 font-bold' : 'text-slate-500 hover:text-slate-300'
-              }`}
-              title="Toggle Relative Strength Index (RSI 14)"
-            >
-              RSI
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowMTFOverlays(!showMTFOverlays);
-                sound.play('click');
-              }}
-              className={`px-1.5 sm:px-2 py-0.5 rounded text-[10px] font-medium transition-all ${
-                showMTFOverlays ? 'bg-cyan-500/20 text-cyan-300 font-bold' : 'text-slate-500 hover:text-slate-300'
-              }`}
-              title="Toggle Higher Timeframe HTF EMA200 Overlay"
-            >
-              MTF
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowVolumeProfile(!showVolumeProfile);
-                sound.play('click');
-              }}
-              className={`px-1.5 sm:px-2 py-0.5 rounded text-[10px] font-medium transition-all ${
-                showVolumeProfile ? 'bg-amber-500/20 text-amber-300 font-bold' : 'text-slate-500 hover:text-slate-300'
-              }`}
-              title="Toggle Volume Profile & Point of Control (POC)"
-            >
-              Vol
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowAgentVotes(!showAgentVotes);
-                sound.play('click');
-              }}
-              className={`px-1.5 sm:px-2 py-0.5 rounded text-[10px] font-medium transition-all ${
-                showAgentVotes ? 'bg-purple-500/20 text-purple-300 font-bold' : 'text-slate-500 hover:text-slate-300'
-              }`}
-              title="Toggle Multi-Agent Vote Candlestick Annotations"
-            >
-              Votes
-            </button>
-          </div>
 
           {/* Draw menu trigger */}
           <button
+            type="button"
             onClick={() => {
-              setIsDrawMenuOpen(!isDrawMenuOpen);
+              setIsDrawMenuOpen((v) => !v);
               setIsIndicatorsOpen(false);
+              setIsAgentToolsMenuOpen(false);
             }}
-            className={`px-2 py-1 rounded-md font-mono text-[11px] font-medium flex items-center gap-1 transition-all ${
+            className={`min-h-[34px] px-2.5 py-1 rounded-lg font-mono text-[11px] font-medium flex items-center gap-1.5 transition-colors border cursor-pointer ${
               isDrawMenuOpen || activeDrawTool !== 'none'
-                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                ? 'bg-sky-500/15 text-sky-400 border-sky-500/40'
+                : 'surface-card text-theme-secondary hover:text-theme-primary border-theme'
             }`}
+            aria-expanded={isDrawMenuOpen}
           >
-            <PenTool className="w-3 h-3 text-sky-400" />
+            <PenTool className="w-3.5 h-3.5 text-sky-400" />
             <span className="hidden sm:inline">Draw</span>
             {drawings.length > 0 && (
-              <span className="px-1 rounded bg-sky-500/30 text-[9px] text-sky-300 font-bold">
-                {drawings.length}
+              <span className="font-mono text-[10px] text-sky-400 font-bold tabular-nums">
+                ({drawings.length})
               </span>
             )}
           </button>
 
-          {/* AI Signals toggle */}
+          {/* Agent Tools Popover Trigger */}
           <button
+            type="button"
             onClick={() => {
-              setShowAISignals(!showAISignals);
-              sound.play('click');
+              setIsAgentToolsMenuOpen((v) => !v);
+              setIsIndicatorsOpen(false);
+              setIsDrawMenuOpen(false);
             }}
-            className={`px-2 py-1 rounded-md font-mono text-[11px] font-medium flex items-center gap-1 transition-all ${
-              showAISignals
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                : 'text-slate-500 hover:text-slate-300 hover:bg-slate-800/40 border border-transparent'
+            className={`min-h-[34px] px-2.5 py-1 rounded-lg font-mono text-[11px] font-medium flex items-center gap-1.5 transition-colors border cursor-pointer ${
+              isAgentToolsMenuOpen || agentToolsConfig.enabled
+                ? 'bg-purple-500/15 text-purple-400 border-purple-500/40'
+                : 'surface-card text-theme-secondary hover:text-theme-primary border-theme'
             }`}
-            title="Toggle AI Signals"
+            title="Autonomous chart structure & targets"
+            aria-expanded={isAgentToolsMenuOpen}
           >
-            <Sparkles className="w-3 h-3 text-emerald-400" />
-            <span className="hidden sm:inline">AI</span>
-          </button>
-
-          {/* Trade Markers toggle */}
-          <button
-            onClick={() => {
-              setShowMarkers(!showMarkers);
-              sound.play('click');
-            }}
-            className={`px-2 py-1 rounded-md font-mono text-[11px] font-medium flex items-center gap-1 transition-all ${
-              showMarkers
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                : 'text-slate-500 hover:text-slate-300 hover:bg-slate-800/40 border border-transparent'
-            }`}
-            title="Toggle Trade Entry & Exit Markers"
-          >
-            <Target className="w-3 h-3 text-amber-400" />
-            <span className="hidden sm:inline">Markers</span>
-            {(openTrades.length > 0 || (closedTrades && closedTrades.length > 0)) && (
-              <span className="px-1 rounded bg-amber-500/30 text-[9px] text-amber-300 font-bold">
-                {openTrades.length + (closedTrades?.length || 0)}
+            <Bot className="w-3.5 h-3.5 text-purple-400" />
+            <span className="hidden sm:inline">Agent</span>
+            {agentDrawings.length > 0 && (
+              <span className="font-mono text-[10px] text-purple-400 font-bold tabular-nums">
+                ({agentDrawings.length})
               </span>
             )}
+          </button>
+
+          {/* Refresh Stream */}
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="min-w-[34px] min-h-[34px] flex items-center justify-center surface-card border border-theme text-theme-secondary hover:text-cyan-400 rounded-lg transition-colors cursor-pointer"
+            title="Reload Candlesticks"
+            aria-label="Reload Candlesticks"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
           </button>
 
           {/* Fullscreen Toggle */}
           <button
+            type="button"
             onClick={() => {
               setIsFullscreen(!isFullscreen);
               sound.play('toggle');
             }}
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-md transition-colors"
+            className="min-w-[34px] min-h-[34px] flex items-center justify-center surface-card border border-theme text-theme-secondary hover:text-theme-primary rounded-lg transition-colors cursor-pointer"
             title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
             aria-label="Fullscreen toggle"
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
 
-          {/* Quick Settings Action */}
-          {onOpenQuickSettings && (
-            <button
-              onClick={() => {
-                onOpenQuickSettings();
-                sound.play('click');
-              }}
-              className="px-2 py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded-md font-mono text-[11px] font-semibold flex items-center gap-1 transition-all shadow-sm"
-              title="Quick Settings: Risk, Agent Weights, Deriv Durations, Auto-Sync & Circuit Breakers"
-            >
-              <Settings className="w-3.5 h-3.5 text-amber-400 animate-[spin_8s_linear_infinite]" />
-              <span className="hidden sm:inline">Settings</span>
-            </button>
-          )}
-
-          {/* Refresh Stream */}
-          <button
-            onClick={onRefresh}
-            className="p-1.5 text-slate-400 hover:text-cyan-400 hover:bg-slate-800 rounded-md transition-colors"
-            title="Reload Candlesticks"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Indicators Popover */}
+          {/* Indicators & Overlays Popover */}
           {isIndicatorsOpen && (
-            <div className="absolute top-full right-0 mt-1 z-30 w-48 p-2 bg-slate-900 border border-slate-800 rounded-xl shadow-2xl flex flex-col gap-1 text-[11px] font-mono">
-              <span className="text-[10px] text-slate-500 px-2 font-bold uppercase">Indicators</span>
-              <button
-                onClick={() => setShowBB(!showBB)}
-                className={`flex items-center justify-between px-2 py-1.5 rounded-lg ${
-                  showBB ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:bg-slate-800'
-                }`}
-              >
-                <span>Bollinger Bands</span>
-                <span className="w-2 h-2 rounded-full bg-sky-400" />
-              </button>
-              <button
-                onClick={() => setShowMAs(!showMAs)}
-                className={`flex items-center justify-between px-2 py-1.5 rounded-lg ${
-                  showMAs ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:bg-slate-800'
-                }`}
-              >
-                <span>MA (14/50)</span>
-                <span className="w-2 h-2 rounded-full bg-amber-400" />
-              </button>
-              <button
-                onClick={() => setShowRSI(!showRSI)}
-                className={`flex items-center justify-between px-2 py-1.5 rounded-lg ${
-                  showRSI ? 'bg-indigo-500/20 text-indigo-300' : 'text-slate-400 hover:bg-slate-800'
-                }`}
-              >
-                <span>RSI (14)</span>
-                <span className="w-2 h-2 rounded-full bg-indigo-400" />
-              </button>
-              <button
-                onClick={() => setShowMarkers(!showMarkers)}
-                className={`flex items-center justify-between px-2 py-1.5 rounded-lg ${
-                  showMarkers ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:bg-slate-800'
-                }`}
-              >
-                <span>Order Markers</span>
-                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              </button>
-              <button
-                onClick={() => setShowAgentVotes(!showAgentVotes)}
-                className={`flex items-center justify-between px-2 py-1.5 rounded-lg ${
-                  showAgentVotes ? 'bg-purple-500/20 text-purple-300' : 'text-slate-400 hover:bg-slate-800'
-                }`}
-              >
-                <span>Agent Votes</span>
-                <span className="w-2 h-2 rounded-full bg-purple-400" />
-              </button>
-              <button
-                onClick={() => setShowMTFOverlays(!showMTFOverlays)}
-                className={`flex items-center justify-between px-2 py-1.5 rounded-lg ${
-                  showMTFOverlays ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:bg-slate-800'
-                }`}
-              >
-                <span>HTF Overlays (EMA200)</span>
-                <span className="w-2 h-2 rounded-full bg-cyan-400" />
-              </button>
-              <button
-                onClick={() => setShowVolumeProfile(!showVolumeProfile)}
-                className={`flex items-center justify-between px-2 py-1.5 rounded-lg ${
-                  showVolumeProfile ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:bg-slate-800'
-                }`}
-              >
-                <span>Volume Profile (POC)</span>
-                <span className="w-2 h-2 rounded-full bg-amber-400" />
-              </button>
+            <div className="absolute top-full right-0 mt-1 z-30 w-56 p-2 surface-card border border-theme rounded-xl shadow-2xl flex flex-col gap-1 text-[11px] font-mono">
+              <span className="text-[10px] text-theme-muted px-2 py-1 font-bold uppercase tracking-wider">
+                Indicators &amp; Overlays
+              </span>
+              {[
+                { label: 'MA (14 / 50)', active: showMAs, toggle: () => setShowMAs((v) => !v), dot: 'bg-amber-400' },
+                { label: 'Bollinger Bands', active: showBB, toggle: () => setShowBB((v) => !v), dot: 'bg-sky-400' },
+                { label: 'RSI (14)', active: showRSI, toggle: () => setShowRSI((v) => !v), dot: 'bg-indigo-400' },
+                { label: 'HTF EMA200', active: showMTFOverlays, toggle: () => setShowMTFOverlays((v) => !v), dot: 'bg-cyan-400' },
+                { label: 'Volume Profile (POC)', active: showVolumeProfile, toggle: () => setShowVolumeProfile((v) => !v), dot: 'bg-amber-400' },
+                { label: 'Order Markers', active: showMarkers, toggle: () => setShowMarkers((v) => !v), dot: 'bg-emerald-400' },
+                { label: 'AI Signals', active: showAISignals, toggle: () => setShowAISignals((v) => !v), dot: 'bg-emerald-400' },
+                { label: 'Sniper Targets', active: showSniperOverlay, toggle: () => setShowSniperOverlay((v) => !v), dot: 'bg-cyan-400' },
+                { label: 'Agent Votes', active: showAgentVotes, toggle: () => setShowAgentVotes((v) => !v), dot: 'bg-purple-400' },
+              ].map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => {
+                    opt.toggle();
+                    sound.play('click');
+                  }}
+                  className={`min-h-[34px] flex items-center justify-between px-2.5 py-1 rounded-lg cursor-pointer transition-colors ${
+                    opt.active ? 'surface-elevated text-theme-primary font-semibold' : 'text-theme-secondary hover:surface-muted'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span className={`w-2 h-2 rounded-full ${opt.active ? opt.dot : 'bg-slate-600'}`} />
+                </button>
+              ))}
             </div>
           )}
 
@@ -2801,9 +2627,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
             {/* Center Loading Indicator */}
             <div className="absolute inset-0 flex items-center justify-center">
-              <div className="px-3.5 py-1.5 rounded-full bg-slate-900/90 border border-cyan-500/30 text-cyan-300 font-mono text-xs flex items-center gap-2 shadow-2xl backdrop-blur-md">
-                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-                <span className="font-bold tracking-wider">CONNECTING STREAM · {symbol}</span>
+              <div className="px-4 py-2 rounded-xl surface-card border border-theme text-theme-primary font-mono text-xs flex items-center gap-2 shadow-lg">
+                <RefreshCw className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+                <span className="font-semibold">Loading live market candles · {symbol}</span>
               </div>
             </div>
           </div>
@@ -2854,22 +2680,26 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
       {/* Fullscreen Bottom Sticky Trading Bar */}
       {isFullscreen && onExecuteTrade && (
-        <div className="p-3 bg-slate-950 border-t border-slate-800/80 flex items-center justify-between gap-3 shrink-0 pb-safe">
+        <div className="p-3 surface-app border-t border-theme flex items-center justify-between gap-3 shrink-0 pb-safe">
           {/* Stake Stepper */}
           {onStakeChange && (
-            <div className="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800 font-mono">
+            <div className="flex items-center gap-1.5 surface-card p-1 rounded-xl border border-theme font-mono">
               <button
-                onClick={() => onStakeChange(Math.max(1, stake - 1))}
-                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-300 flex items-center justify-center hover:bg-slate-700"
+                type="button"
+                onClick={() => onStakeChange(stepStake(stake, -1, 0.35))}
+                className="min-w-[36px] min-h-[36px] rounded-lg surface-elevated text-theme-primary flex items-center justify-center cursor-pointer"
+                aria-label="Decrease stake"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
-              <div className="px-2 text-xs font-bold text-white text-center min-w-[50px]">
-                ${stake}
+              <div className="px-2 text-xs font-bold text-theme-primary text-center min-w-[64px] tabular-nums">
+                {formatMoney(stake, currency)}
               </div>
               <button
-                onClick={() => onStakeChange(stake + 1)}
-                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-300 flex items-center justify-center hover:bg-slate-700"
+                type="button"
+                onClick={() => onStakeChange(stepStake(stake, 1, 0.35))}
+                className="min-w-[36px] min-h-[36px] rounded-lg surface-elevated text-theme-primary flex items-center justify-center cursor-pointer"
+                aria-label="Increase stake"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>

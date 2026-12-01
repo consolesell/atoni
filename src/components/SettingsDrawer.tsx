@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   X,
   Search,
@@ -14,64 +14,75 @@ import {
   Database,
   Wifi,
   RotateCcw,
-  Check,
-  ExternalLink,
   Volume2,
-  VolumeX,
   Bot,
-  Compass,
   Headphones,
   Play,
-  Square,
-  Mic,
-  Radio,
   Lock,
-  DollarSign,
-  Clock,
   Key,
   ShieldCheck,
   TrendingUp,
   TrendingDown,
-  Layers,
-  Settings,
-  HelpCircle,
-  AlertTriangle,
-  FileText,
   Upload,
   Download,
-  Flame,
+  Smartphone,
 } from 'lucide-react';
-import { BotState, TechnicalIndicators, MarketRegime, CoreRiskMetrics, TradeRecord, TrailingStopConfig, ASIRESensitivity } from '../types/trading';
+import {
+  BotState,
+  TechnicalIndicators,
+  MarketRegime,
+  CoreRiskMetrics,
+  TradeRecord,
+  TrailingStopConfig,
+  ASIRESensitivity,
+} from '../types/trading';
 import { DEFAULT_ASIRE_POLICY } from '../types/settings';
 import { TradeDurationUnit } from '../types/sniper';
 import { formatDurationLabel, DEFAULT_DURATION_GOVERNANCE } from '../lib/adaptiveDurationEngine';
 import { symbolIntelligenceEngine } from '../lib/symbolIntelligenceEngine';
 import { sound } from '../lib/soundEngine';
-import { voice, AGENT_PERSONAS, AgentVoicePersonaId, VoiceEngineState } from '../lib/voiceEngine';
+import { voice, AGENT_PERSONAS } from '../lib/voiceEngine';
 import { useTerminalSettings } from '../context/TerminalSettingsContext';
 import { SubAgentSettingsView } from './SubAgentSettingsView';
 import { SpatialProcessingMetricsView } from './SpatialProcessingMetricsView';
 import { ThemeSelectorPanel } from './ThemeSelectorPanel';
 import { SymbolPerformanceMatrix } from './SymbolPerformanceMatrix';
-import { VoiceWaveform } from './VoiceWaveformIndicator';
 import { derivWS } from '../lib/derivWS';
+import { formatMoney, getCurrencySymbol } from '../lib/currency';
+import { triggerHaptic } from '../lib/haptics';
 
 export type SettingsCategory =
   | 'overview'
   | 'general'
-  | 'theme'
   | 'trading'
   | 'risk'
   | 'trailingStop'
   | 'indicators'
   | 'performance'
+  | 'autonomy'
   | 'sbagent'
   | 'spatial'
   | 'ai'
-  | 'voice'
+  | 'ai_providers'
+  | 'appearance'
+  | 'theme'
   | 'interface'
+  | 'voice'
+  | 'voice_feedback'
+  | 'connectivity_data'
   | 'connection'
   | 'data';
+
+type CanonicalCategory =
+  | 'overview'
+  | 'general'
+  | 'trading'
+  | 'risk'
+  | 'autonomy'
+  | 'ai_providers'
+  | 'appearance'
+  | 'voice_feedback'
+  | 'connectivity_data';
 
 interface SettingsDrawerProps {
   isOpen: boolean;
@@ -90,7 +101,7 @@ interface SettingsDrawerProps {
   granularity: number;
   onGranularityChange: (g: number) => void;
   onOpenTokenModal: () => void;
-  latencyMs: number;
+  latencyMs: number | null;
   onRefreshBalance: () => void;
   closedTradesCount: number;
   closedTrades?: TradeRecord[];
@@ -108,6 +119,171 @@ interface SettingsDrawerProps {
   onTrailingStopConfigChange?: (config: TrailingStopConfig) => void;
 }
 
+function resolveCategoryAndTab(cat: SettingsCategory): {
+  canonical: CanonicalCategory;
+  subTab?: string;
+} {
+  switch (cat) {
+    case 'overview':
+      return { canonical: 'overview' };
+    case 'general':
+      return { canonical: 'general' };
+    case 'trading':
+    case 'indicators':
+      return { canonical: 'trading', subTab: 'indicators' };
+    case 'performance':
+      return { canonical: 'trading', subTab: 'performance' };
+    case 'risk':
+      return { canonical: 'risk', subTab: 'shield' };
+    case 'trailingStop':
+      return { canonical: 'risk', subTab: 'trailing' };
+    case 'autonomy':
+    case 'sbagent':
+      return { canonical: 'autonomy', subTab: 'sbagent' };
+    case 'spatial':
+      return { canonical: 'autonomy', subTab: 'spatial' };
+    case 'ai':
+    case 'ai_providers':
+      return { canonical: 'ai_providers' };
+    case 'appearance':
+    case 'theme':
+      return { canonical: 'appearance', subTab: 'themes' };
+    case 'interface':
+      return { canonical: 'appearance', subTab: 'display' };
+    case 'voice':
+    case 'voice_feedback':
+      return { canonical: 'voice_feedback' };
+    case 'connectivity_data':
+    case 'connection':
+      return { canonical: 'connectivity_data', subTab: 'connection' };
+    case 'data':
+      return { canonical: 'connectivity_data', subTab: 'data' };
+    default:
+      return { canonical: 'overview' };
+  }
+}
+
+interface SettingShortcut {
+  id: string;
+  label: string;
+  description: string;
+  keywords: string;
+  category: CanonicalCategory;
+  subTab?: string;
+}
+
+const SETTING_SHORTCUTS: SettingShortcut[] = [
+  {
+    id: 'default-stake',
+    label: 'Default Stake & ACDE Duration',
+    description: 'Baseline stake, expiry unit & duration governance',
+    keywords: 'stake duration acde expiry call put bias min 0.35',
+    category: 'general',
+  },
+  {
+    id: 'indicators-rsi-bb',
+    label: 'RSI, Bollinger Bands, EMA/SMA & ATR',
+    description: 'Configure technical oscillator & volatility periods',
+    keywords: 'rsi bollinger bands ema sma atr overbought oversold indicators',
+    category: 'trading',
+    subTab: 'indicators',
+  },
+  {
+    id: 'market-matrix',
+    label: 'Market Win/Loss Matrix',
+    description: 'Per-symbol performance telemetry & quarantine controls',
+    keywords: 'market symbol matrix performance quarantine win loss',
+    category: 'trading',
+    subTab: 'performance',
+  },
+  {
+    id: 'capital-shield',
+    label: 'Max Daily Loss & Kelly Sizing',
+    description: 'Session loss limit, max daily trades & Kelly criterion',
+    keywords: 'risk loss limit kelly sizing daily trades drawdown',
+    category: 'risk',
+    subTab: 'shield',
+  },
+  {
+    id: 'trailing-profit-lock',
+    label: 'Trailing Stop & Profit Lock',
+    description: 'ATR/percent ratchet distance & automated profit protection',
+    keywords: 'trailing stop profit lock atr distance ratchet',
+    category: 'risk',
+    subTab: 'trailing',
+  },
+  {
+    id: 'sbagent-rules',
+    label: 'sbagent.md Autonomy Rules',
+    description: 'Sub-agent playbook, markdown config & hot-reload',
+    keywords: 'sbagent autonomy markdown rules subagent',
+    category: 'autonomy',
+    subTab: 'sbagent',
+  },
+  {
+    id: 'asire-rotation',
+    label: 'ASIRE Autonomous Symbol Rotation',
+    description: 'Rotation sensitivity, cooldown, hysteresis & data quality',
+    keywords: 'asire rotation cooldown hysteresis score delta quarantine',
+    category: 'autonomy',
+    subTab: 'asire',
+  },
+  {
+    id: 'spatial-metrics',
+    label: 'Spatial Processing Telemetry',
+    description: 'Phase-space vector entropy & latency diagnostics',
+    keywords: 'spatial vector entropy phase metrics',
+    category: 'autonomy',
+    subTab: 'spatial',
+  },
+  {
+    id: 'gemini-api-keys',
+    label: 'Gemini API Keys, Model Strategy & Martingale',
+    description: 'AI confidence gate, model router, API keys & recovery steps',
+    keywords: 'ai gemini api key model martingale multiplier confidence match',
+    category: 'ai_providers',
+  },
+  {
+    id: 'themes-palette',
+    label: '6-Theme Visual System',
+    description: 'Dark Neon, Ocean, Forest, Sunset, Light & Royal Purple',
+    keywords: 'theme dark light ocean forest sunset purple palette',
+    category: 'appearance',
+    subTab: 'themes',
+  },
+  {
+    id: 'haptics-motion-density',
+    label: 'Haptics, Reduced Motion & Density',
+    description: 'Tactile feedback toggle, reduced-motion mode & compact density',
+    keywords: 'haptic vibration reduced motion accessibility compact candles density',
+    category: 'appearance',
+    subTab: 'display',
+  },
+  {
+    id: 'voice-sound',
+    label: 'Voice Personas, Cadence & Sound Effects',
+    description: 'Agent TTS persona, speech rate/pitch & execution audio chimes',
+    keywords: 'voice persona pitch rate speech sound effects chime audio mute',
+    category: 'voice_feedback',
+  },
+  {
+    id: 'deriv-connection',
+    label: 'Deriv WebSocket, App ID & Ping',
+    description: 'Gateway health, App ID, OAuth redirect & Deriv token login',
+    keywords: 'deriv websocket app id redirect oauth ping latency connection',
+    category: 'connectivity_data',
+    subTab: 'connection',
+  },
+  {
+    id: 'backup-reset',
+    label: 'Export / Import JSON & Factory Reset',
+    description: 'Backup configuration, restore JSON or clear local history',
+    keywords: 'export import json backup factory reset clear history data',
+    category: 'connectivity_data',
+    subTab: 'data',
+  },
+];
+
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   isOpen,
   onClose,
@@ -115,17 +291,17 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onStakeChange,
   duration,
   onDurationChange,
-  isLiveMode,
-  onToggleLiveMode,
+  isLiveMode: _isLiveMode,
+  onToggleLiveMode: _onToggleLiveMode,
   botState,
   onUpdateBotState,
   selectedSymbol,
   onSymbolChange,
-  granularity,
-  onGranularityChange,
+  granularity: _granularity,
+  onGranularityChange: _onGranularityChange,
   onOpenTokenModal,
   latencyMs,
-  onRefreshBalance,
+  onRefreshBalance: _onRefreshBalance,
   closedTradesCount,
   closedTrades = [],
   currency = 'USD',
@@ -158,29 +334,56 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     importSettingsJSON,
   } = useTerminalSettings();
 
-  const [activeCategory, setActiveCategory] = useState<SettingsCategory>(initialCategory);
+  const initialResolved = resolveCategoryAndTab(initialCategory);
+  const [activeCategory, setActiveCategory] = useState<CanonicalCategory>(initialResolved.canonical);
+  const [tradingTab, setTradingTab] = useState<'indicators' | 'performance'>(
+    initialResolved.subTab === 'performance' ? 'performance' : 'indicators'
+  );
+  const [riskTab, setRiskTab] = useState<'shield' | 'trailing'>(
+    initialResolved.subTab === 'trailing' ? 'trailing' : 'shield'
+  );
+  const [autonomyTab, setAutonomyTab] = useState<'sbagent' | 'asire' | 'spatial'>(
+    initialResolved.subTab === 'spatial'
+      ? 'spatial'
+      : initialResolved.subTab === 'asire'
+      ? 'asire'
+      : 'sbagent'
+  );
+  const [appearanceTab, setAppearanceTab] = useState<'themes' | 'display'>(
+    initialResolved.subTab === 'display' ? 'display' : 'themes'
+  );
+  const [connectivityTab, setConnectivityTab] = useState<'connection' | 'data'>(
+    initialResolved.subTab === 'data' ? 'data' : 'connection'
+  );
+
   const [searchQuery, setSearchQuery] = useState('');
   const [importJsonText, setImportJsonText] = useState('');
   const [importNotice, setImportNotice] = useState<{ success: boolean; message: string } | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
-  const [voiceState, setVoiceState] = useState<VoiceEngineState>(() => voice.getState());
   const [isTestingPing, setIsTestingPing] = useState(false);
   const [pingTestLatency, setPingTestLatency] = useState<number | null>(null);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [newApiKeyInput, setNewApiKeyInput] = useState('');
 
-  React.useEffect(() => {
-    const unsub = voice.subscribeState((st) => setVoiceState({ ...st }));
-    return () => unsub();
-  }, []);
-
-  React.useEffect(() => {
+  useEffect(() => {
     if (isOpen && initialCategory) {
-      setActiveCategory(initialCategory);
+      const resolved = resolveCategoryAndTab(initialCategory);
+      setActiveCategory(resolved.canonical);
+      if (resolved.canonical === 'trading' && resolved.subTab) {
+        setTradingTab(resolved.subTab as 'indicators' | 'performance');
+      } else if (resolved.canonical === 'risk' && resolved.subTab) {
+        setRiskTab(resolved.subTab as 'shield' | 'trailing');
+      } else if (resolved.canonical === 'autonomy' && resolved.subTab) {
+        setAutonomyTab(resolved.subTab as 'sbagent' | 'asire' | 'spatial');
+      } else if (resolved.canonical === 'appearance' && resolved.subTab) {
+        setAppearanceTab(resolved.subTab as 'themes' | 'display');
+      } else if (resolved.canonical === 'connectivity_data' && resolved.subTab) {
+        setConnectivityTab(resolved.subTab as 'connection' | 'data');
+      }
     }
   }, [isOpen, initialCategory]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -189,124 +392,77 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Available markets
-  const symbols = [
-    { code: '1HZ10V', name: 'Volatility 10 (1s)' },
-    { code: 'R_10', name: 'Volatility 10' },
-    { code: '1HZ25V', name: 'Volatility 25 (1s)' },
-    { code: 'R_25', name: 'Volatility 25' },
-    { code: '1HZ50V', name: 'Volatility 50 (1s)' },
-    { code: 'R_50', name: 'Volatility 50' },
-    { code: '1HZ75V', name: 'Volatility 75 (1s)' },
-    { code: 'R_75', name: 'Volatility 75' },
-    { code: '1HZ100V', name: 'Volatility 100 (1s)' },
-    { code: 'R_100', name: 'Volatility 100' },
-  ];
-
-  // Categories list
   const categories: {
-    id: SettingsCategory;
+    id: Exclude<CanonicalCategory, 'overview'>;
     title: string;
     description: string;
-    icon: any;
+    icon: React.ElementType;
     color: string;
-  }[] = [
-    {
-      id: 'general',
-      title: 'General Execution',
-      description: 'Default stakes, expiry durations, directions & market pairs',
-      icon: Sliders,
-      color: 'text-cyan-400 bg-cyan-500/10',
-    },
-    {
-      id: 'risk',
-      title: 'Risk & Capital Shield',
-      description: 'Max daily loss, Kelly sizing & loss streak guard',
-      icon: ShieldAlert,
-      color: 'text-rose-400 bg-rose-500/10',
-    },
-    {
-      id: 'trailingStop',
-      title: 'Trailing Stop & Profit Lock',
-      description: 'Dynamic ATR/percent distance ratchet & automated gain locks',
-      icon: ShieldCheck,
-      color: 'text-amber-400 bg-amber-500/10',
-    },
-    {
-      id: 'indicators',
-      title: 'Technical Indicators',
-      description: 'Custom RSI, Bollinger Bands, Moving Averages & ATR periods',
-      icon: Activity,
-      color: 'text-teal-400 bg-teal-500/10',
-    },
-    {
-      id: 'ai',
-      title: 'Autonomous Bot & SBAgent',
-      description: 'AI confidence gates, guardrails, rotation cooldown & Martingale reasoning',
-      icon: Bot,
-      color: 'text-indigo-400 bg-indigo-500/10',
-    },
-    {
-      id: 'voice',
-      title: 'Agent Voice & Cadence',
-      description: 'Voice pitch, speed slider, personas & speech synthesis calibration',
-      icon: Headphones,
-      color: 'text-sky-400 bg-sky-500/10',
-    },
-    {
-      id: 'theme',
-      title: 'Themes & Visuals',
-      description: 'Dark Neon, Ocean, Forest, Sunset, Light, Purple & accents',
-      icon: Palette,
-      color: 'text-pink-400 bg-pink-500/10',
-    },
-    {
-      id: 'performance',
-      title: 'Market Win/Loss Matrix',
-      description: 'Individual symbol win/loss metrics & manual rotation telemetry',
-      icon: BarChart3,
-      color: 'text-emerald-400 bg-emerald-500/10',
-    },
-    {
-      id: 'sbagent',
-      title: 'sbagent.md Configuration',
-      description: 'Autonomous strategy rules, symbol rotation & hot-reload',
-      icon: Sparkles,
-      color: 'text-cyan-400 bg-cyan-500/10',
-    },
-    {
-      id: 'spatial',
-      title: 'Spatial Processing Metrics',
-      description: 'Phase-space vector field, latency breakdown & entropy',
-      icon: Compass,
-      color: 'text-purple-400 bg-purple-500/10',
-    },
-    {
-      id: 'interface',
-      title: 'Interface & Display',
-      description: 'Compact density mode, tick tapes, confluence pills & animations',
-      icon: Layers,
-      color: 'text-blue-400 bg-blue-500/10',
-    },
-    {
-      id: 'connection',
-      title: 'Connection & Network',
-      description: 'Deriv App ID, live ping telemetry, reconnection backoff & failovers',
-      icon: Wifi,
-      color: 'text-emerald-400 bg-emerald-500/10',
-    },
-    {
-      id: 'data',
-      title: 'Data, Backup & Reset',
-      description: 'JSON configuration export/import, trade cache & factory reset',
-      icon: Database,
-      color: 'text-amber-400 bg-amber-500/10',
-    },
-  ];
+  }[] = useMemo(
+    () => [
+      {
+        id: 'general',
+        title: 'General Execution',
+        description: 'Default stake, duration horizon, ACDE & trade bias',
+        icon: Sliders,
+        color: 'text-cyan-400 bg-cyan-500/10',
+      },
+      {
+        id: 'trading',
+        title: 'Trading & Indicators',
+        description: 'RSI, Bollinger Bands, EMA/SMA, ATR & Market Matrix',
+        icon: Activity,
+        color: 'text-teal-400 bg-teal-500/10',
+      },
+      {
+        id: 'risk',
+        title: 'Risk & Capital Shield',
+        description: 'Max daily loss, Kelly sizing, trailing stop & profit lock',
+        icon: ShieldAlert,
+        color: 'text-rose-400 bg-rose-500/10',
+      },
+      {
+        id: 'autonomy',
+        title: 'Autonomy & SBAgent',
+        description: 'sbagent.md playbook, ASIRE symbol rotation & spatial telemetry',
+        icon: Bot,
+        color: 'text-indigo-400 bg-indigo-500/10',
+      },
+      {
+        id: 'ai_providers',
+        title: 'AI & Providers',
+        description: 'AI confidence gates, Martingale limits, Gemini models & API keys',
+        icon: Sparkles,
+        color: 'text-amber-400 bg-amber-500/10',
+      },
+      {
+        id: 'appearance',
+        title: 'Appearance & Accessibility',
+        description: '6-theme studio, density, chart candles, haptics & reduced motion',
+        icon: Palette,
+        color: 'text-pink-400 bg-pink-500/10',
+      },
+      {
+        id: 'voice_feedback',
+        title: 'Voice & Feedback',
+        description: 'Voice personas, speech rate/pitch & execution audio chimes',
+        icon: Headphones,
+        color: 'text-sky-400 bg-sky-500/10',
+      },
+      {
+        id: 'connectivity_data',
+        title: 'Connectivity & Data',
+        description: 'Deriv App ID, live ping telemetry, JSON backup & factory reset',
+        icon: Wifi,
+        color: 'text-emerald-400 bg-emerald-500/10',
+      },
+    ],
+    []
+  );
 
   const filteredCategories = useMemo(() => {
-    if (!searchQuery.trim()) return categories;
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return categories;
     return categories.filter(
       (cat) =>
         cat.title.toLowerCase().includes(q) ||
@@ -314,6 +470,25 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         cat.id.toLowerCase().includes(q)
     );
   }, [searchQuery, categories]);
+
+  const matchingShortcuts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return SETTING_SHORTCUTS.filter((s) =>
+      `${s.label} ${s.description} ${s.keywords}`.toLowerCase().includes(q)
+    );
+  }, [searchQuery]);
+
+  const navigateTo = (category: CanonicalCategory, subTab?: string) => {
+    setActiveCategory(category);
+    if (category === 'trading' && subTab) setTradingTab(subTab as 'indicators' | 'performance');
+    if (category === 'risk' && subTab) setRiskTab(subTab as 'shield' | 'trailing');
+    if (category === 'autonomy' && subTab) setAutonomyTab(subTab as 'sbagent' | 'asire' | 'spatial');
+    if (category === 'appearance' && subTab) setAppearanceTab(subTab as 'themes' | 'display');
+    if (category === 'connectivity_data' && subTab) setConnectivityTab(subTab as 'connection' | 'data');
+    triggerHaptic('selection');
+    sound.play('click');
+  };
 
   const handleExportJSON = () => {
     try {
@@ -325,11 +500,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       a.download = `sbatomic_terminal_settings_${Date.now()}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      setExportNotice('Terminal settings exported successfully!');
+      setExportNotice('Terminal settings exported successfully.');
       sound.play('win');
       setTimeout(() => setExportNotice(null), 3000);
-    } catch (e: any) {
-      setExportNotice(`Export failed: ${e?.message}`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Unknown error';
+      setExportNotice(`Export failed: ${msg}`);
     }
   };
 
@@ -337,7 +513,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     if (!importJsonText.trim()) return;
     const res = importSettingsJSON(importJsonText);
     if (res.success) {
-      setImportNotice({ success: true, message: 'Settings imported successfully!' });
+      setImportNotice({ success: true, message: 'Settings imported successfully.' });
       setImportJsonText('');
       setTimeout(() => setImportNotice(null), 3000);
     } else {
@@ -348,13 +524,51 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const handleRunPingTest = () => {
     setIsTestingPing(true);
     setPingTestLatency(null);
+    triggerHaptic('light');
     derivWS.refreshBalance();
     setTimeout(() => {
-      setPingTestLatency(derivWS.getLastLatency());
+      const next = derivWS.isConnected() ? derivWS.getLastLatency() : 0;
+      setPingTestLatency(next > 0 ? next : null);
       setIsTestingPing(false);
       sound.play('click');
     }, 450);
   };
+
+  const currencySymbol = getCurrencySymbol(currency);
+  const isWsConnected = derivWS.isConnected();
+  const effectiveLatency =
+    pingTestLatency !== null
+      ? pingTestLatency
+      : isWsConnected && typeof latencyMs === 'number' && latencyMs > 0
+      ? latencyMs
+      : null;
+
+  const renderToggle = (
+    checked: boolean,
+    onToggle: () => void,
+    label: string,
+    activeClass = 'bg-cyan-500'
+  ) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => {
+        triggerHaptic('selection');
+        onToggle();
+      }}
+      className={`w-12 h-7 rounded-full transition-colors relative shrink-0 cursor-pointer ${
+        checked ? activeClass : 'bg-slate-700'
+      }`}
+    >
+      <span
+        className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-5' : ''
+        }`}
+      />
+    </button>
+  );
 
   return (
     <div
@@ -363,48 +577,50 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       }`}
       aria-hidden={!isOpen}
     >
-      {/* Backdrop click to close */}
+      {/* Backdrop */}
       <div
-        className={`absolute inset-0 bg-slate-950/75 backdrop-blur-sm transition-opacity duration-300 ${
+        className={`absolute inset-0 bg-black/75 backdrop-blur-sm transition-opacity duration-300 ${
           isOpen ? 'opacity-100' : 'opacity-0'
         }`}
         onClick={onClose}
       />
 
-      {/* Right-Hand Slide-In / Slide-Out Drawer Container */}
+      {/* Right-Hand Slide-In Drawer */}
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Terminal Configuration Hub"
-        className={`relative w-full max-w-lg h-full bg-slate-900 border-l border-slate-800 flex flex-col shadow-2xl z-10 text-slate-100 transform transition-transform duration-300 ease-out will-change-transform ${
+        className={`relative w-full max-w-lg h-full surface-card border-l border-theme flex flex-col shadow-2xl z-10 text-theme-primary transform transition-transform duration-300 ease-out will-change-transform ${
           isOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800 bg-slate-950/80 pt-safe shrink-0">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-theme surface-elevated pt-safe shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
             {activeCategory !== 'overview' ? (
               <button
+                type="button"
                 onClick={() => {
                   setActiveCategory('overview');
+                  triggerHaptic('light');
                   sound.play('click');
                 }}
-                className="p-1.5 -ml-1 text-slate-400 hover:text-white rounded-lg active:bg-slate-800 flex items-center gap-1.5 text-xs font-mono font-bold"
+                className="min-h-[44px] px-2.5 -ml-1 text-theme-secondary hover:text-theme-primary rounded-xl surface-muted border border-theme flex items-center gap-1.5 text-xs font-mono font-bold cursor-pointer"
               >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Categories</span>
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>All 8 Categories</span>
               </button>
             ) : (
-              <div className="flex items-center gap-2">
-                <div className="p-1.5 rounded-lg bg-cyan-500/20 text-cyan-400 border border-cyan-500/40">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-cyan-500/15 text-cyan-400 border border-cyan-500/35 shrink-0">
                   <Sliders className="w-4 h-4" />
                 </div>
-                <div>
-                  <h2 className="text-sm font-bold tracking-tight text-white font-sans">
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold tracking-tight text-theme-primary font-sans truncate">
                     Terminal Configuration Hub
                   </h2>
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    Single source of truth for execution & safety
+                  <span className="text-[11px] text-theme-muted font-mono block truncate">
+                    8 organized categories · synced across workspace
                   </span>
                 </div>
               </div>
@@ -412,28 +628,40 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           </div>
 
           <button
-            onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              onClose();
+            }}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-theme-secondary hover:text-theme-primary surface-muted border border-theme rounded-xl transition-colors cursor-pointer shrink-0"
+            aria-label="Close Settings Drawer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Search Field */}
-        <div className="p-3 border-b border-slate-800 bg-slate-900/50 shrink-0">
-          <div className="relative">
-            <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
+        <div className="p-3 border-b border-theme surface-muted shrink-0">
+          <div className="relative flex items-center">
+            <Search className="absolute left-3 w-4 h-4 text-theme-muted pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search settings (e.g. stake, bot, rsi, trailing, ping)..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-8 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500 font-sans"
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                if (activeCategory !== 'overview' && e.target.value.trim()) {
+                  setActiveCategory('overview');
+                }
+              }}
+              placeholder="Search settings (e.g. haptics, kelly, rsi, asire, api key, ping)..."
+              className="w-full min-h-[44px] surface-card border border-theme rounded-xl pl-9 pr-10 py-2 text-xs text-theme-primary placeholder:text-theme-muted focus:outline-none focus:border-cyan-500 font-sans"
             />
             {searchQuery && (
               <button
+                type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-white"
+                className="absolute right-1.5 min-h-[36px] min-w-[36px] flex items-center justify-center text-theme-muted hover:text-theme-primary cursor-pointer"
+                aria-label="Clear search"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -443,100 +671,139 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
         {/* Main Content Area */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-safe">
-          {/* VIEW: OVERVIEW */}
+          {/* VIEW: OVERVIEW (8 Categories + Setting-Level Search Results) */}
           {activeCategory === 'overview' && (
-            <div className="space-y-2">
-              {filteredCategories.map((cat) => {
-                const Icon = cat.icon;
-                return (
-                  <button
-                    key={cat.id}
-                    onClick={() => {
-                      setActiveCategory(cat.id);
-                      sound.play('click');
-                    }}
-                    className="w-full flex items-center justify-between p-3 rounded-xl bg-slate-950/60 hover:bg-slate-800/80 border border-slate-800/80 hover:border-slate-700 transition-all text-left group"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className={`p-2.5 rounded-xl ${cat.color} shrink-0`}>
-                        <Icon className="w-4 h-4" />
+            <div className="space-y-4">
+              {matchingShortcuts.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-mono uppercase tracking-wider text-cyan-400 font-bold">
+                    Matching Settings ({matchingShortcuts.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {matchingShortcuts.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => navigateTo(item.category, item.subTab)}
+                        className="w-full min-h-[44px] flex items-center justify-between p-3 rounded-xl surface-muted hover:border-cyan-500/40 border border-theme transition-all text-left cursor-pointer"
+                      >
+                        <div className="min-w-0 pr-2">
+                          <div className="font-semibold text-xs text-theme-primary">{item.label}</div>
+                          <div className="text-[11px] text-theme-muted truncate">{item.description}</div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-cyan-400 shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                {searchQuery.trim() && (
+                  <div className="text-[11px] font-mono uppercase tracking-wider text-theme-muted font-bold">
+                    Categories ({filteredCategories.length})
+                  </div>
+                )}
+                {filteredCategories.map((cat) => {
+                  const Icon = cat.icon;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => navigateTo(cat.id)}
+                      className="w-full min-h-[56px] flex items-center justify-between p-3 rounded-xl surface-muted hover:border-cyan-500/40 border border-theme transition-all text-left group cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className={`p-2.5 rounded-xl ${cat.color} shrink-0`}>
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-semibold text-sm text-theme-primary group-hover:text-cyan-400 transition-colors truncate">
+                            {cat.title}
+                          </span>
+                          <span className="text-xs text-theme-muted line-clamp-1">{cat.description}</span>
+                        </div>
                       </div>
-                      <div className="flex flex-col">
-                        <span className="font-semibold text-sm text-slate-100 group-hover:text-cyan-300 transition-colors">
-                          {cat.title}
-                        </span>
-                        <span className="text-xs text-slate-400 line-clamp-1">{cat.description}</span>
-                      </div>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all shrink-0" />
-                  </button>
-                );
-              })}
+                      <ChevronRight className="w-4 h-4 text-theme-muted group-hover:text-theme-primary transition-all shrink-0" />
+                    </button>
+                  );
+                })}
+                {filteredCategories.length === 0 && matchingShortcuts.length === 0 && (
+                  <div className="p-6 text-center rounded-xl surface-muted border border-theme text-xs text-theme-muted font-mono">
+                    No settings matched &ldquo;{searchQuery}&rdquo;.
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
-          {/* VIEW: GENERAL EXECUTION */}
+          {/* 1. GENERAL EXECUTION */}
           {activeCategory === 'general' && (
             <div className="space-y-4 font-sans text-xs">
-              {/* Default Stake */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
+              <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                <div className="flex items-center justify-between gap-2">
                   <div>
-                    <span className="font-bold text-sm text-slate-200 block">Default Stake ($ USD)</span>
-                    <span className="text-[11px] text-slate-400">Baseline stake loaded on startup</span>
+                    <span className="font-bold text-sm text-theme-primary block">
+                      Default Stake ({currency})
+                    </span>
+                    <span className="text-[11px] text-theme-muted">Baseline stake loaded on startup</span>
                   </div>
-                  <span className="font-mono text-cyan-400 font-bold text-sm">
-                    ${settings.general.defaultStake.toFixed(2)}
+                  <span className="font-mono text-cyan-400 font-bold text-sm tabular-nums">
+                    {formatMoney(settings.general.defaultStake, currency)}
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  {[0.5, 1, 2, 5, 10].map((val) => (
+                <div className="grid grid-cols-5 gap-1.5">
+                  {[0.35, 1, 2, 5, 10].map((val) => (
                     <button
                       key={val}
+                      type="button"
                       onClick={() => {
                         updateGeneral({ defaultStake: val });
                         onStakeChange(val);
+                        triggerHaptic('selection');
                         sound.play('click');
                       }}
-                      className={`flex-1 py-1.5 rounded-lg font-mono font-bold text-xs transition-all ${
-                        settings.general.defaultStake === val
-                          ? 'bg-cyan-500 text-slate-950'
-                          : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
+                      className={`min-h-[44px] py-2 rounded-lg font-mono font-bold text-xs tabular-nums transition-all border cursor-pointer ${
+                        Math.abs(settings.general.defaultStake - val) < 0.001
+                          ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                          : 'surface-card text-theme-secondary border-theme hover:text-theme-primary'
                       }`}
                     >
-                      ${val}
+                      {currencySymbol}
+                      {val}
                     </button>
                   ))}
                 </div>
               </div>
 
-              {/* Default Expiry Duration */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
+              <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
-                    <span className="font-bold text-sm text-slate-200 block">Default Duration</span>
-                    <span className="text-[11px] text-slate-400">Default contract expiry interval</span>
+                    <span className="font-bold text-sm text-theme-primary block">Default Duration</span>
+                    <span className="text-[11px] text-theme-muted">Default contract expiry interval</span>
                   </div>
-                  <span className="font-mono text-cyan-400 font-bold text-sm">
+                  <span className="font-mono text-cyan-400 font-bold text-sm tabular-nums">
                     {formatDurationLabel(
                       settings.general.defaultDuration,
                       settings.general.defaultDurationUnit
                     )}
                   </span>
                 </div>
-                <div className="grid grid-cols-5 gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800 font-mono">
+                <div className="grid grid-cols-5 gap-1 p-1 surface-card rounded-lg border border-theme font-mono">
                   {(['ticks', 'seconds', 'minutes', 'hours', 'days'] as const).map((unit) => (
                     <button
                       key={unit}
+                      type="button"
                       onClick={() => {
                         updateGeneral({ defaultDurationUnit: unit });
                         onDurationChange(duration, unit);
+                        triggerHaptic('selection');
                         sound.play('click');
                       }}
-                      className={`py-1 rounded text-center text-[11px] font-bold capitalize transition-all ${
+                      className={`min-h-[40px] py-1.5 rounded text-center text-[11px] font-bold capitalize transition-all cursor-pointer ${
                         settings.general.defaultDurationUnit === unit
                           ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                          : 'text-slate-400 hover:text-slate-200'
+                          : 'text-theme-muted hover:text-theme-primary'
                       }`}
                     >
                       {unit}
@@ -545,21 +812,21 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </div>
               </div>
 
-              {/* Adaptive Contract Duration Governance (ACDE) */}
+              {/* ACDE Duration Governance */}
               {(() => {
                 const gov = settings.durationGovernance || DEFAULT_DURATION_GOVERNANCE;
                 return (
-                  <div className="bg-slate-950/70 p-4 rounded-xl border border-cyan-500/30 space-y-3">
-                    <div className="flex items-center justify-between">
+                  <div className="surface-muted p-4 rounded-xl border border-cyan-500/30 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
                       <div>
-                        <span className="font-bold text-sm text-slate-200 block">
+                        <span className="font-bold text-sm text-theme-primary block">
                           ACDE Duration Governance
                         </span>
-                        <span className="text-[11px] text-slate-400">
+                        <span className="text-[11px] text-theme-muted">
                           Broker-verified market-aware duration engine
                         </span>
                       </div>
-                      <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-bold">
+                      <span className="font-mono text-[10px] text-cyan-400 font-bold">
                         {gov.mode}
                       </span>
                     </div>
@@ -568,14 +835,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       {(['ADAPTIVE_AUTO', 'MANUAL_OVERRIDE'] as const).map((m) => (
                         <button
                           key={m}
+                          type="button"
                           onClick={() => {
                             updateDurationGovernance({ mode: m });
+                            triggerHaptic('selection');
                             sound.play('click');
                           }}
-                          className={`py-2 px-2 rounded-xl border font-bold text-[11px] transition-all ${
+                          className={`min-h-[44px] py-2 px-2 rounded-xl border font-bold text-[11px] transition-all cursor-pointer ${
                             gov.mode === m
                               ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
-                              : 'bg-slate-900 text-slate-400 border-slate-800'
+                              : 'surface-card text-theme-muted border-theme hover:text-theme-primary'
                           }`}
                         >
                           {m === 'ADAPTIVE_AUTO' ? 'Adaptive Auto' : 'Manual Override'}
@@ -583,10 +852,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       ))}
                     </div>
 
-                    <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                    <div className="space-y-1.5 pt-2 border-t border-theme">
                       <div className="flex items-center justify-between font-mono text-[11px]">
-                        <span className="text-slate-400">Minimum Confidence Threshold:</span>
-                        <span className="text-cyan-400 font-bold">{gov.confidenceThreshold}%</span>
+                        <span className="text-theme-muted">Minimum Confidence Threshold:</span>
+                        <span className="text-cyan-400 font-bold tabular-nums">
+                          {gov.confidenceThreshold}%
+                        </span>
                       </div>
                       <input
                         type="range"
@@ -597,29 +868,31 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                         onChange={(e) =>
                           updateDurationGovernance({ confidenceThreshold: Number(e.target.value) })
                         }
-                        className="w-full accent-cyan-500"
+                        className="w-full accent-cyan-500 h-6"
                       />
                     </div>
 
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-theme">
                       <div>
-                        <span className="font-bold text-slate-200 block">Low-Confidence Behavior</span>
-                        <span className="text-[10px] text-slate-400">
-                          HOLD blocks entry; Safe Baseline uses bounded baseline
+                        <span className="font-bold text-theme-primary block">Low-Confidence Behavior</span>
+                        <span className="text-[10px] text-theme-muted">
+                          HOLD blocks entry; Baseline uses bounded duration
                         </span>
                       </div>
-                      <div className="flex gap-1 font-mono text-[10px]">
+                      <div className="flex gap-1.5 font-mono text-[10px]">
                         {(['HOLD', 'SAFE_BASELINE'] as const).map((fb) => (
                           <button
                             key={fb}
+                            type="button"
                             onClick={() => {
                               updateDurationGovernance({ fallbackBehavior: fb });
+                              triggerHaptic('selection');
                               sound.play('click');
                             }}
-                            className={`px-2 py-1 rounded border font-bold ${
+                            className={`min-h-[40px] px-2.5 py-1.5 rounded-lg border font-bold cursor-pointer ${
                               gov.fallbackBehavior === fb
                                 ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                                : 'bg-slate-900 text-slate-400 border-slate-800'
+                                : 'surface-card text-theme-muted border-theme'
                             }`}
                           >
                             {fb === 'HOLD' ? 'HOLD' : 'Baseline'}
@@ -628,17 +901,18 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-theme">
                       <div>
-                        <span className="font-bold text-slate-200 block">
+                        <span className="font-bold text-theme-primary block">
                           Block Post-Loss Lengthening
                         </span>
-                        <span className="text-[10px] text-slate-400">
+                        <span className="text-[10px] text-theme-muted">
                           Prevents extending expiry after losing trades
                         </span>
                       </div>
-                      <button
-                        onClick={() => {
+                      {renderToggle(
+                        gov.recalibrationPolicy.neverLengthenAfterLoss,
+                        () => {
                           updateDurationGovernance({
                             recalibrationPolicy: {
                               ...gov.recalibrationPolicy,
@@ -646,51 +920,45 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                             },
                           });
                           sound.play('toggle');
-                        }}
-                        className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
-                          gov.recalibrationPolicy.neverLengthenAfterLoss
-                            ? 'bg-emerald-500'
-                            : 'bg-slate-800'
-                        }`}
-                      >
-                        <span
-                          className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${
-                            gov.recalibrationPolicy.neverLengthenAfterLoss ? 'translate-x-5' : ''
-                          }`}
-                        />
-                      </button>
+                        },
+                        'Block post-loss lengthening',
+                        'bg-emerald-500'
+                      )}
                     </div>
                   </div>
                 );
               })()}
 
-              {/* Default Direction */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <span className="font-bold text-sm text-slate-200 block">Default Trade Bias</span>
+              <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                <span className="font-bold text-sm text-theme-primary block">Default Trade Bias</span>
                 <div className="grid grid-cols-2 gap-2 font-mono">
                   <button
+                    type="button"
                     onClick={() => {
                       updateGeneral({ defaultDirection: 'CALL' });
+                      triggerHaptic('selection');
                       sound.play('click');
                     }}
-                    className={`py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all ${
+                    className={`min-h-[44px] py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                       settings.general.defaultDirection === 'CALL'
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 shadow-sm'
-                        : 'bg-slate-900 text-slate-400 border-slate-800'
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                        : 'surface-card text-theme-muted border-theme'
                     }`}
                   >
                     <TrendingUp className="w-3.5 h-3.5" />
                     <span>RISE (CALL)</span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => {
                       updateGeneral({ defaultDirection: 'PUT' });
+                      triggerHaptic('selection');
                       sound.play('click');
                     }}
-                    className={`py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all ${
+                    className={`min-h-[44px] py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                       settings.general.defaultDirection === 'PUT'
-                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/50 shadow-sm'
-                        : 'bg-slate-900 text-slate-400 border-slate-800'
+                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/50'
+                        : 'surface-card text-theme-muted border-theme'
                     }`}
                   >
                     <TrendingDown className="w-3.5 h-3.5" />
@@ -701,406 +969,680 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </div>
           )}
 
-          {/* VIEW: RISK & CAPITAL SHIELD */}
-          {activeCategory === 'risk' && (
+          {/* 2. TRADING & INDICATORS */}
+          {activeCategory === 'trading' && (
             <div className="space-y-4 font-sans text-xs">
-              {/* Max Daily Loss */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-200">Max Daily Loss Limit ($ USD)</span>
-                  <span className="font-mono font-bold text-rose-400 text-sm">
-                    ${settings.risk.maxDailyLoss}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="10"
-                  max="200"
-                  step="5"
-                  value={settings.risk.maxDailyLoss}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    updateRisk({ maxDailyLoss: val });
-                    onUpdateBotState({ maxDailyLoss: val });
+              <div className="grid grid-cols-2 gap-1.5 p-1 surface-muted rounded-xl border border-theme font-mono">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTradingTab('indicators');
+                    triggerHaptic('selection');
                   }}
-                  className="w-full accent-rose-500"
-                />
-                <p className="text-[11px] text-slate-400">
-                  Bot will automatically stop if session loss exceeds this ceiling.
-                </p>
-              </div>
-
-              {/* Max Daily Trades */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-200">Max Daily Trades Cap</span>
-                  <span className="font-mono font-bold text-cyan-400 text-sm">
-                    {settings.risk.maxDailyTrades} trades
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="10"
-                  max="300"
-                  step="10"
-                  value={settings.risk.maxDailyTrades}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    updateRisk({ maxDailyTrades: val });
-                    onUpdateBotState({ maxDailyTrades: val });
+                  className={`min-h-[40px] rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    tradingTab === 'indicators'
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'text-theme-muted hover:text-theme-primary'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>Indicators</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTradingTab('performance');
+                    triggerHaptic('selection');
                   }}
-                  className="w-full accent-cyan-500"
-                />
+                  className={`min-h-[40px] rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    tradingTab === 'performance'
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'text-theme-muted hover:text-theme-primary'
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>Market Matrix</span>
+                </button>
               </div>
 
-              {/* Position Sizing Mode */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <span className="font-bold text-slate-200 block">Position Sizing Algorithm</span>
-                <div className="grid grid-cols-3 gap-1.5 font-mono text-xs">
-                  {(['KELLY_HALF', 'KELLY_QUARTER', 'FIXED'] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      onClick={() => {
-                        updateRisk({ sizingMode: mode });
-                        sound.play('click');
-                      }}
-                      className={`py-2 rounded-lg border text-center font-bold transition-all ${
-                        settings.risk.sizingMode === mode
-                          ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-sm'
-                          : 'bg-slate-900 text-slate-400 border-slate-800'
-                      }`}
-                    >
-                      {mode === 'KELLY_HALF'
-                        ? 'Half-Kelly'
-                        : mode === 'KELLY_QUARTER'
-                        ? 'Quarter-Kelly'
-                        : 'Manual Fixed'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* VIEW: TRAILING STOP & PROFIT LOCK */}
-          {activeCategory === 'trailingStop' && (
-            <div className="space-y-4 font-sans text-xs">
-              {/* Default Enable */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="font-bold text-slate-200 block">Default Trailing Stop-Loss</span>
-                    <span className="text-[11px] text-slate-400">Engage dynamic ratchet stop on new orders</span>
-                  </div>
-                  <button
-                    onClick={() => {
-                      const next = !settings.trailingStop.enabled;
-                      updateTrailingStop({ enabled: next });
-                      onTrailingStopConfigChange?.({
-                        ...(trailingStopConfig || {}),
-                        enabled: next,
-                      } as TrailingStopConfig);
-                      sound.play('toggle');
-                    }}
-                    className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
-                      settings.trailingStop.enabled ? 'bg-amber-500' : 'bg-slate-800'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${
-                        settings.trailingStop.enabled ? 'translate-x-5' : ''
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              {/* Distance Type */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <span className="font-bold text-slate-200 block">Trailing Distance Calculation</span>
-                <div className="grid grid-cols-3 gap-1.5 font-mono">
-                  {(['ATR', 'PERCENT', 'POINTS'] as const).map((type) => (
-                    <button
-                      key={type}
-                      onClick={() => {
-                        updateTrailingStop({ distanceType: type });
-                        onTrailingStopConfigChange?.({
-                          ...(trailingStopConfig || {}),
-                          distanceType: type,
-                        } as TrailingStopConfig);
-                        sound.play('click');
-                      }}
-                      className={`py-1.5 rounded-lg border text-center font-bold text-xs transition-all ${
-                        settings.trailingStop.distanceType === type
-                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm'
-                          : 'bg-slate-900 text-slate-400 border-slate-800'
-                      }`}
-                    >
-                      {type}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Distance Value */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-200">Trailing Distance Value</span>
-                  <span className="font-mono font-bold text-amber-400 text-sm">
-                    {settings.trailingStop.distanceValue} {settings.trailingStop.distanceType}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="5.0"
-                  step="0.1"
-                  value={settings.trailingStop.distanceValue}
-                  onChange={(e) => {
-                    const val = parseFloat(e.target.value);
-                    updateTrailingStop({ distanceValue: val });
-                    onTrailingStopConfigChange?.({
-                      ...(trailingStopConfig || {}),
-                      distanceValue: val,
-                    } as TrailingStopConfig);
-                  }}
-                  className="w-full accent-amber-500"
-                />
-              </div>
-
-              {/* Profit Lock Automation */}
-              <div className="bg-amber-950/30 p-4 rounded-xl border border-amber-500/40 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Lock className="w-4 h-4 text-amber-400" />
-                    <div>
-                      <span className="font-bold text-slate-100 block">Profit Lock Automation</span>
-                      <span className="text-[11px] text-slate-300">
-                        Ratchet trailing stop defense to protect open gains
+              {tradingTab === 'indicators' ? (
+                <div className="space-y-4">
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary">Relative Strength Index (RSI)</span>
+                      <span className="font-mono text-cyan-400 font-bold tabular-nums">
+                        Period: {settings.indicators.rsiPeriod}
                       </span>
                     </div>
-                  </div>
-                  <button
-                    onClick={() => {
-                      const next = !settings.trailingStop.profitLockEnabled;
-                      updateTrailingStop({ profitLockEnabled: next });
-                      onTrailingStopConfigChange?.({
-                        ...(trailingStopConfig || {}),
-                        profitLockEnabled: next,
-                      } as TrailingStopConfig);
-                      sound.play('toggle');
-                    }}
-                    className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
-                      settings.trailingStop.profitLockEnabled ? 'bg-amber-500' : 'bg-slate-800'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${
-                        settings.trailingStop.profitLockEnabled ? 'translate-x-5' : ''
-                      }`}
+                    <input
+                      type="range"
+                      min="7"
+                      max="28"
+                      value={settings.indicators.rsiPeriod}
+                      onChange={(e) => updateIndicators({ rsiPeriod: Number(e.target.value) })}
+                      className="w-full accent-cyan-500 h-6"
                     />
-                  </button>
-                </div>
-
-                <div className="space-y-1.5 pt-2 border-t border-amber-500/20">
-                  <div className="flex items-center justify-between text-xs font-mono">
-                    <span className="text-slate-300">Target Profit Lock Threshold:</span>
-                    <span className="text-amber-400 font-bold">
-                      {settings.trailingStop.profitLockThresholdPercent}%
-                    </span>
+                    <div className="grid grid-cols-2 gap-3 pt-2 border-t border-theme text-[11px] font-mono tabular-nums">
+                      <div className="flex flex-col gap-1">
+                        <span className="text-theme-muted">Overbought: {settings.indicators.rsiOverbought}</span>
+                        <input
+                          type="range"
+                          min="65"
+                          max="85"
+                          value={settings.indicators.rsiOverbought}
+                          onChange={(e) => updateIndicators({ rsiOverbought: Number(e.target.value) })}
+                          className="accent-rose-500 h-6"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <span className="text-theme-muted">Oversold: {settings.indicators.rsiOversold}</span>
+                        <input
+                          type="range"
+                          min="15"
+                          max="35"
+                          value={settings.indicators.rsiOversold}
+                          onChange={(e) => updateIndicators({ rsiOversold: Number(e.target.value) })}
+                          className="accent-emerald-500 h-6"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <input
-                    type="range"
-                    min="20"
-                    max="80"
-                    step="5"
-                    value={settings.trailingStop.profitLockThresholdPercent}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      updateTrailingStop({ profitLockThresholdPercent: val });
-                      onTrailingStopConfigChange?.({
-                        ...(trailingStopConfig || {}),
-                        profitLockThresholdPercent: val,
-                      } as TrailingStopConfig);
-                    }}
-                    className="w-full accent-amber-400"
-                  />
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary">Bollinger Bands (BB)</span>
+                      <span className="font-mono text-sky-400 font-bold tabular-nums">
+                        {settings.indicators.bbPeriod} bars · {settings.indicators.bbStdDev.toFixed(1)}σ
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-2 font-mono text-[11px]">
+                      <div className="flex items-center justify-between text-theme-muted">
+                        <span>Period:</span>
+                        <span className="tabular-nums">{settings.indicators.bbPeriod}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="10"
+                        max="40"
+                        value={settings.indicators.bbPeriod}
+                        onChange={(e) => updateIndicators({ bbPeriod: Number(e.target.value) })}
+                        className="w-full accent-sky-500 h-6"
+                      />
+                      <div className="flex items-center justify-between text-theme-muted">
+                        <span>Standard Deviation:</span>
+                        <span className="tabular-nums">{settings.indicators.bbStdDev.toFixed(1)}x</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="1.0"
+                        max="3.0"
+                        step="0.1"
+                        value={settings.indicators.bbStdDev}
+                        onChange={(e) => updateIndicators({ bbStdDev: parseFloat(e.target.value) })}
+                        className="w-full accent-sky-500 h-6"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary">Dual Moving Averages</span>
+                      <span className="font-mono text-amber-400 font-bold tabular-nums">
+                        EMA {settings.indicators.fastMaPeriod} / SMA {settings.indicators.slowMaPeriod}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 font-mono text-[11px] tabular-nums">
+                      <div className="flex flex-col gap-1">
+                        <span className="text-theme-muted">Fast EMA: {settings.indicators.fastMaPeriod}</span>
+                        <input
+                          type="range"
+                          min="5"
+                          max="25"
+                          value={settings.indicators.fastMaPeriod}
+                          onChange={(e) => updateIndicators({ fastMaPeriod: Number(e.target.value) })}
+                          className="accent-amber-400 h-6"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <span className="text-theme-muted">Slow SMA: {settings.indicators.slowMaPeriod}</span>
+                        <input
+                          type="range"
+                          min="30"
+                          max="100"
+                          value={settings.indicators.slowMaPeriod}
+                          onChange={(e) => updateIndicators({ slowMaPeriod: Number(e.target.value) })}
+                          className="accent-amber-400 h-6"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary">Average True Range (ATR)</span>
+                      <span className="font-mono text-purple-400 font-bold tabular-nums">
+                        Period: {settings.indicators.atrPeriod}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="7"
+                      max="25"
+                      value={settings.indicators.atrPeriod}
+                      onChange={(e) => updateIndicators({ atrPeriod: Number(e.target.value) })}
+                      className="w-full accent-purple-500 h-6"
+                    />
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <SymbolPerformanceMatrix
+                  allowedSymbols={botState.allowedRotationSymbols}
+                  closedTrades={closedTrades}
+                  selectedSymbol={selectedSymbol}
+                  onSelectSymbol={onSymbolChange}
+                  currency={currency}
+                  regime={regime}
+                  asireSnapshot={symbolIntelligenceEngine.getSnapshot()}
+                  onClearQuarantine={(sym) => symbolIntelligenceEngine.clearQuarantine(sym)}
+                  onOpenAutoRotationConfig={() => navigateTo('autonomy', 'asire')}
+                />
+              )}
             </div>
           )}
 
-          {/* VIEW: TECHNICAL INDICATORS */}
-          {activeCategory === 'indicators' && (
+          {/* 3. RISK & CAPITAL SHIELD (+ Trailing Stop) */}
+          {activeCategory === 'risk' && (
             <div className="space-y-4 font-sans text-xs">
-              {/* RSI Settings */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-100">Relative Strength Index (RSI)</span>
-                  <span className="font-mono text-cyan-400 font-bold">
-                    Period: {settings.indicators.rsiPeriod}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="7"
-                  max="28"
-                  value={settings.indicators.rsiPeriod}
-                  onChange={(e) => updateIndicators({ rsiPeriod: Number(e.target.value) })}
-                  className="w-full accent-cyan-500"
-                />
-                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800 text-[11px] font-mono">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-slate-400">Overbought: {settings.indicators.rsiOverbought}</span>
+              <div className="grid grid-cols-2 gap-1.5 p-1 surface-muted rounded-xl border border-theme font-mono">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRiskTab('shield');
+                    triggerHaptic('selection');
+                  }}
+                  className={`min-h-[40px] rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    riskTab === 'shield'
+                      ? 'bg-rose-500 text-white'
+                      : 'text-theme-muted hover:text-theme-primary'
+                  }`}
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>Capital Shield</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRiskTab('trailing');
+                    triggerHaptic('selection');
+                  }}
+                  className={`min-h-[40px] rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    riskTab === 'trailing'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-theme-muted hover:text-theme-primary'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Trailing &amp; Lock</span>
+                </button>
+              </div>
+
+              {riskTab === 'shield' ? (
+                <div className="space-y-4">
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary">
+                        Max Daily Loss Limit ({currency})
+                      </span>
+                      <span className="font-mono font-bold text-rose-400 text-sm tabular-nums">
+                        {formatMoney(settings.risk.maxDailyLoss, currency)}
+                      </span>
+                    </div>
                     <input
                       type="range"
-                      min="65"
-                      max="85"
-                      value={settings.indicators.rsiOverbought}
-                      onChange={(e) => updateIndicators({ rsiOverbought: Number(e.target.value) })}
-                      className="accent-rose-500"
+                      min="10"
+                      max="200"
+                      step="5"
+                      value={settings.risk.maxDailyLoss}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        updateRisk({ maxDailyLoss: val });
+                        onUpdateBotState({ maxDailyLoss: val });
+                      }}
+                      className="w-full accent-rose-500 h-6"
+                    />
+                    <p className="text-[11px] text-theme-muted">
+                      Autonomous trading halts automatically if session loss exceeds this ceiling.
+                    </p>
+                  </div>
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary">Max Daily Trades Cap</span>
+                      <span className="font-mono font-bold text-cyan-400 text-sm tabular-nums">
+                        {settings.risk.maxDailyTrades} trades
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="10"
+                      max="300"
+                      step="10"
+                      value={settings.risk.maxDailyTrades}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        updateRisk({ maxDailyTrades: val });
+                        onUpdateBotState({ maxDailyTrades: val });
+                      }}
+                      className="w-full accent-cyan-500 h-6"
                     />
                   </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-slate-400">Oversold: {settings.indicators.rsiOversold}</span>
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <span className="font-bold text-theme-primary block">Position Sizing Algorithm</span>
+                    <div className="grid grid-cols-3 gap-1.5 font-mono text-xs">
+                      {(['KELLY_HALF', 'KELLY_QUARTER', 'FIXED'] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            updateRisk({ sizingMode: mode });
+                            triggerHaptic('selection');
+                            sound.play('click');
+                          }}
+                          className={`min-h-[44px] py-2 rounded-lg border text-center font-bold transition-all cursor-pointer ${
+                            settings.risk.sizingMode === mode
+                              ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
+                              : 'surface-card text-theme-muted border-theme'
+                          }`}
+                        >
+                          {mode === 'KELLY_HALF'
+                            ? 'Half-Kelly'
+                            : mode === 'KELLY_QUARTER'
+                            ? 'Qtr-Kelly'
+                            : 'Fixed'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="surface-muted p-4 rounded-xl border border-theme flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-bold text-theme-primary block">Default Trailing Stop-Loss</span>
+                      <span className="text-[11px] text-theme-muted">
+                        Engage dynamic ratchet stop on new orders
+                      </span>
+                    </div>
+                    {renderToggle(
+                      settings.trailingStop.enabled,
+                      () => {
+                        const next = !settings.trailingStop.enabled;
+                        updateTrailingStop({ enabled: next });
+                        onTrailingStopConfigChange?.({
+                          ...(trailingStopConfig || {}),
+                          enabled: next,
+                        } as TrailingStopConfig);
+                        sound.play('toggle');
+                      },
+                      'Default trailing stop-loss',
+                      'bg-amber-500'
+                    )}
+                  </div>
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <span className="font-bold text-theme-primary block">Trailing Distance Calculation</span>
+                    <div className="grid grid-cols-3 gap-1.5 font-mono">
+                      {(['ATR', 'PERCENT', 'POINTS'] as const).map((type) => (
+                        <button
+                          key={type}
+                          type="button"
+                          onClick={() => {
+                            updateTrailingStop({ distanceType: type });
+                            onTrailingStopConfigChange?.({
+                              ...(trailingStopConfig || {}),
+                              distanceType: type,
+                            } as TrailingStopConfig);
+                            triggerHaptic('selection');
+                            sound.play('click');
+                          }}
+                          className={`min-h-[44px] py-2 rounded-lg border text-center font-bold text-xs transition-all cursor-pointer ${
+                            settings.trailingStop.distanceType === type
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                              : 'surface-card text-theme-muted border-theme'
+                          }`}
+                        >
+                          {type}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary">Trailing Distance Value</span>
+                      <span className="font-mono font-bold text-amber-400 text-sm tabular-nums">
+                        {settings.trailingStop.distanceValue} {settings.trailingStop.distanceType}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.5"
+                      max="5.0"
+                      step="0.1"
+                      value={settings.trailingStop.distanceValue}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        updateTrailingStop({ distanceValue: val });
+                        onTrailingStopConfigChange?.({
+                          ...(trailingStopConfig || {}),
+                          distanceValue: val,
+                        } as TrailingStopConfig);
+                      }}
+                      className="w-full accent-amber-500 h-6"
+                    />
+                  </div>
+
+                  <div className="surface-muted p-4 rounded-xl border border-amber-500/40 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                        <div>
+                          <span className="font-bold text-theme-primary block">Profit Lock Automation</span>
+                          <span className="text-[11px] text-theme-muted">
+                            Ratchet stop defense to protect open gains
+                          </span>
+                        </div>
+                      </div>
+                      {renderToggle(
+                        settings.trailingStop.profitLockEnabled,
+                        () => {
+                          const next = !settings.trailingStop.profitLockEnabled;
+                          updateTrailingStop({ profitLockEnabled: next });
+                          onTrailingStopConfigChange?.({
+                            ...(trailingStopConfig || {}),
+                            profitLockEnabled: next,
+                          } as TrailingStopConfig);
+                          sound.play('toggle');
+                        },
+                        'Profit lock automation',
+                        'bg-amber-500'
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-theme">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="text-theme-muted">Target Profit Lock Threshold:</span>
+                        <span className="text-amber-400 font-bold tabular-nums">
+                          {settings.trailingStop.profitLockThresholdPercent}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="20"
+                        max="80"
+                        step="5"
+                        value={settings.trailingStop.profitLockThresholdPercent}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          updateTrailingStop({ profitLockThresholdPercent: val });
+                          onTrailingStopConfigChange?.({
+                            ...(trailingStopConfig || {}),
+                            profitLockThresholdPercent: val,
+                          } as TrailingStopConfig);
+                        }}
+                        className="w-full accent-amber-400 h-6"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 4. AUTONOMY & SBAGENT */}
+          {activeCategory === 'autonomy' && (
+            <div className="space-y-4 font-sans text-xs">
+              <div className="grid grid-cols-3 gap-1 p-1 surface-muted rounded-xl border border-theme font-mono">
+                {[
+                  { id: 'sbagent', label: 'sbagent.md' },
+                  { id: 'asire', label: 'ASIRE Rotation' },
+                  { id: 'spatial', label: 'Spatial Metrics' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setAutonomyTab(tab.id as 'sbagent' | 'asire' | 'spatial');
+                      triggerHaptic('selection');
+                    }}
+                    className={`min-h-[40px] rounded-lg font-bold text-[11px] transition-all cursor-pointer ${
+                      autonomyTab === tab.id
+                        ? 'bg-cyan-500 text-slate-950'
+                        : 'text-theme-muted hover:text-theme-primary'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {autonomyTab === 'sbagent' && (
+                <SubAgentSettingsView
+                  botState={botState}
+                  onUpdateBotState={onUpdateBotState}
+                  selectedSymbol={selectedSymbol}
+                  onSymbolChange={onSymbolChange}
+                  isAutonomousRunning={isAutonomousRunning}
+                  onToggleAutonomous={onToggleAutonomous}
+                  onOpenFullModal={onOpenSubAgentModal}
+                />
+              )}
+
+              {autonomyTab === 'asire' && (
+                <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-theme-primary block">
+                        ASIRE Autonomous Symbol Rotation
+                      </span>
+                      <span className="text-[11px] text-theme-muted">
+                        Broker-verified multi-symbol ranking, correlation &amp; hysteresis
+                      </span>
+                    </div>
+                    {renderToggle(
+                      settings.ai.autonomousSymbolChange,
+                      () => {
+                        const next = !settings.ai.autonomousSymbolChange;
+                        updateAI({ autonomousSymbolChange: next });
+                        updateASIRE({ enabled: next });
+                        onUpdateBotState({ autonomousSymbolChange: next });
+                        sound.play('toggle');
+                      },
+                      'ASIRE autonomous symbol rotation'
+                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-theme space-y-1.5 font-mono text-[11px]">
+                    <span className="text-theme-muted block">ASIRE Sensitivity Profile:</span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['CONSERVATIVE', 'BALANCED', 'RESPONSIVE'] as ASIRESensitivity[]).map((mode) => {
+                        const active =
+                          (settings.asire?.sensitivity ?? DEFAULT_ASIRE_POLICY.sensitivity) === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('selection');
+                              sound.play('click');
+                              updateASIRE({ sensitivity: mode });
+                            }}
+                            className={`min-h-[40px] py-1.5 rounded-lg border text-[10px] font-bold transition-all cursor-pointer ${
+                              active
+                                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
+                                : 'surface-card border-theme text-theme-muted hover:text-theme-primary'
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 pt-2 border-t border-theme">
+                    <div className="flex items-center justify-between font-mono text-[11px] text-theme-muted">
+                      <span>Rotation Cooldown:</span>
+                      <span className="text-cyan-400 font-bold tabular-nums">
+                        {settings.asire?.cooldownSeconds ?? settings.ai.rotationCooldownSeconds}s
+                      </span>
+                    </div>
                     <input
                       type="range"
                       min="15"
-                      max="35"
-                      value={settings.indicators.rsiOversold}
-                      onChange={(e) => updateIndicators({ rsiOversold: Number(e.target.value) })}
-                      className="accent-emerald-500"
+                      max="300"
+                      step="5"
+                      value={settings.asire?.cooldownSeconds ?? settings.ai.rotationCooldownSeconds}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        updateAI({ rotationCooldownSeconds: val });
+                        updateASIRE({ cooldownSeconds: val });
+                        onUpdateBotState({ rotationCooldownSeconds: val });
+                      }}
+                      className="w-full accent-cyan-400 h-6"
                     />
                   </div>
-                </div>
-              </div>
 
-              {/* Bollinger Bands Settings */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-100">Bollinger Bands (BB)</span>
-                  <span className="font-mono text-sky-400 font-bold">
-                    {settings.indicators.bbPeriod} bars • {settings.indicators.bbStdDev.toFixed(1)}σ
-                  </span>
-                </div>
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between text-slate-400 font-mono text-[11px]">
-                    <span>Period:</span>
-                    <span>{settings.indicators.bbPeriod}</span>
+                  <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-theme font-mono text-[11px]">
+                    <div className="flex flex-col gap-1">
+                      <span className="text-theme-muted">Min Score Delta (pts)</span>
+                      <input
+                        type="number"
+                        min="2"
+                        max="40"
+                        value={
+                          settings.asire?.minScoreImprovement ?? DEFAULT_ASIRE_POLICY.minScoreImprovement
+                        }
+                        onChange={(e) =>
+                          updateASIRE({
+                            minScoreImprovement: Math.max(2, Math.min(40, Number(e.target.value) || 10)),
+                          })
+                        }
+                        className="min-h-[40px] surface-card border border-theme rounded-lg px-2.5 py-1 text-cyan-400 font-bold tabular-nums"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-theme-muted">Confirmations Req.</span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="6"
+                        value={
+                          settings.asire?.confirmationEvaluations ??
+                          DEFAULT_ASIRE_POLICY.confirmationEvaluations
+                        }
+                        onChange={(e) =>
+                          updateASIRE({
+                            confirmationEvaluations: Math.max(
+                              1,
+                              Math.min(6, Number(e.target.value) || 2)
+                            ),
+                          })
+                        }
+                        className="min-h-[40px] surface-card border border-theme rounded-lg px-2.5 py-1 text-cyan-400 font-bold tabular-nums"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-theme-muted">Max Rotations/Session</span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="50"
+                        value={
+                          settings.asire?.maxRotationsPerSession ??
+                          DEFAULT_ASIRE_POLICY.maxRotationsPerSession
+                        }
+                        onChange={(e) =>
+                          updateASIRE({
+                            maxRotationsPerSession: Math.max(
+                              1,
+                              Math.min(50, Number(e.target.value) || 8)
+                            ),
+                          })
+                        }
+                        className="min-h-[40px] surface-card border border-theme rounded-lg px-2.5 py-1 text-cyan-400 font-bold tabular-nums"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-theme-muted">Min Data Quality (%)</span>
+                      <input
+                        type="number"
+                        min="15"
+                        max="95"
+                        value={Math.round(
+                          (settings.asire?.minDataQualityThreshold ??
+                            DEFAULT_ASIRE_POLICY.minDataQualityThreshold) * 100
+                        )}
+                        onChange={(e) =>
+                          updateASIRE({
+                            minDataQualityThreshold: Math.max(
+                              0.15,
+                              Math.min(0.95, (Number(e.target.value) || 45) / 100)
+                            ),
+                          })
+                        }
+                        className="min-h-[40px] surface-card border border-theme rounded-lg px-2.5 py-1 text-cyan-400 font-bold tabular-nums"
+                      />
+                    </div>
                   </div>
-                  <input
-                    type="range"
-                    min="10"
-                    max="40"
-                    value={settings.indicators.bbPeriod}
-                    onChange={(e) => updateIndicators({ bbPeriod: Number(e.target.value) })}
-                    className="w-full accent-sky-500"
-                  />
-                  <div className="flex items-center justify-between text-slate-400 font-mono text-[11px]">
-                    <span>Standard Deviation:</span>
-                    <span>{settings.indicators.bbStdDev.toFixed(1)}x</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="1.0"
-                    max="3.0"
-                    step="0.1"
-                    value={settings.indicators.bbStdDev}
-                    onChange={(e) => updateIndicators({ bbStdDev: parseFloat(e.target.value) })}
-                    className="w-full accent-sky-500"
-                  />
                 </div>
-              </div>
+              )}
 
-              {/* Moving Averages Settings */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-100">Dual Moving Averages</span>
-                  <span className="font-mono text-amber-400 font-bold">
-                    EMA {settings.indicators.fastMaPeriod} / SMA {settings.indicators.slowMaPeriod}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-3 font-mono text-[11px]">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-slate-400">Fast EMA: {settings.indicators.fastMaPeriod}</span>
-                    <input
-                      type="range"
-                      min="5"
-                      max="25"
-                      value={settings.indicators.fastMaPeriod}
-                      onChange={(e) => updateIndicators({ fastMaPeriod: Number(e.target.value) })}
-                      className="accent-amber-400"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-slate-400">Slow SMA: {settings.indicators.slowMaPeriod}</span>
-                    <input
-                      type="range"
-                      min="30"
-                      max="100"
-                      value={settings.indicators.slowMaPeriod}
-                      onChange={(e) => updateIndicators({ slowMaPeriod: Number(e.target.value) })}
-                      className="accent-amber-400"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* ATR Settings */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-100">Average True Range (ATR)</span>
-                  <span className="font-mono text-purple-400 font-bold">
-                    Period: {settings.indicators.atrPeriod}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="7"
-                  max="25"
-                  value={settings.indicators.atrPeriod}
-                  onChange={(e) => updateIndicators({ atrPeriod: Number(e.target.value) })}
-                  className="w-full accent-purple-500"
+              {autonomyTab === 'spatial' && (
+                <SpatialProcessingMetricsView
+                  symbol={selectedSymbol}
+                  currentPrice={currentPrice}
+                  indicators={indicators}
+                  regime={regime}
+                  riskMetrics={riskMetrics}
+                  onSelectSymbol={onSymbolChange}
+                  autonomousSymbolChange={botState.autonomousSymbolChange ?? true}
+                  onToggleAutonomousChange={(enabled) =>
+                    onUpdateBotState({ autonomousSymbolChange: enabled })
+                  }
                 />
-              </div>
+              )}
             </div>
           )}
 
-          {/* VIEW: AI & MULTI-AGENT */}
-          {activeCategory === 'ai' && (
+          {/* 5. AI & PROVIDERS */}
+          {activeCategory === 'ai_providers' && (
             <div className="space-y-4 font-sans text-xs">
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="font-bold text-slate-200 block">Require AI Direction Match</span>
-                    <span className="text-[11px] text-slate-400">
-                      Block trades unless sbagent matches algorithmic bias
-                    </span>
-                  </div>
-                  <button
-                    onClick={() => {
-                      const next = !settings.ai.aiDirectionMatchRequired;
-                      updateAI({ aiDirectionMatchRequired: next });
-                      onUpdateBotState({ aiDirectionMatchRequired: next });
-                      sound.play('toggle');
-                    }}
-                    className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
-                      settings.ai.aiDirectionMatchRequired ? 'bg-indigo-500' : 'bg-slate-800'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${
-                        settings.ai.aiDirectionMatchRequired ? 'translate-x-5' : ''
-                      }`}
-                    />
-                  </button>
+              <div className="surface-muted p-4 rounded-xl border border-theme flex items-center justify-between gap-3">
+                <div>
+                  <span className="font-bold text-theme-primary block">Require AI Direction Match</span>
+                  <span className="text-[11px] text-theme-muted">
+                    Block trades unless AI agrees with multi-agent consensus
+                  </span>
                 </div>
+                {renderToggle(
+                  settings.ai.aiDirectionMatchRequired,
+                  () => {
+                    const next = !settings.ai.aiDirectionMatchRequired;
+                    updateAI({ aiDirectionMatchRequired: next });
+                    onUpdateBotState({ aiDirectionMatchRequired: next });
+                    sound.play('toggle');
+                  },
+                  'Require AI direction match',
+                  'bg-indigo-500'
+                )}
               </div>
 
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
+              <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-200">Minimum AI Confidence Score</span>
-                  <span className="font-mono font-bold text-indigo-400 text-sm">
+                  <span className="font-bold text-theme-primary">Minimum AI Confidence Score</span>
+                  <span className="font-mono font-bold text-indigo-400 text-sm tabular-nums">
                     {Math.round(settings.ai.minConfidence * 100)}%
                   </span>
                 </div>
@@ -1115,156 +1657,33 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     updateAI({ minConfidence: val });
                     onUpdateBotState({ minConfidence: val });
                   }}
-                  className="w-full accent-indigo-500"
+                  className="w-full accent-indigo-500 h-6"
                 />
               </div>
 
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="font-bold text-slate-200 block">ASIRE Autonomous Symbol Rotation</span>
-                    <span className="text-[10px] font-mono text-slate-500">
-                      Broker-verified multi-symbol ranking, correlation & hysteresis
-                    </span>
-                  </div>
-                  <button
-                    onClick={() => {
-                      const next = !settings.ai.autonomousSymbolChange;
-                      updateAI({ autonomousSymbolChange: next });
-                      updateASIRE({ enabled: next });
-                      onUpdateBotState({ autonomousSymbolChange: next });
-                      sound.play('toggle');
-                    }}
-                    className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
-                      settings.ai.autonomousSymbolChange ? 'bg-cyan-500' : 'bg-slate-800'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${
-                        settings.ai.autonomousSymbolChange ? 'translate-x-5' : ''
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Sensitivity Mode */}
-                <div className="pt-2 border-t border-slate-800 space-y-1.5 font-mono text-[11px]">
-                  <span className="text-slate-400 block">ASIRE Sensitivity Profile:</span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['CONSERVATIVE', 'BALANCED', 'RESPONSIVE'] as ASIRESensitivity[]).map((mode) => {
-                      const active = (settings.asire?.sensitivity ?? DEFAULT_ASIRE_POLICY.sensitivity) === mode;
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => {
-                            sound.play('click');
-                            updateASIRE({ sensitivity: mode });
-                          }}
-                          className={`py-1.5 rounded-lg border text-[10px] font-bold transition-all ${
-                            active
-                              ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
-                              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          {mode}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Cooldown Slider */}
-                <div className="space-y-1 pt-2 border-t border-slate-800">
-                  <div className="flex items-center justify-between font-mono text-[11px] text-slate-400">
-                    <span>Rotation Cooldown:</span>
-                    <span className="text-cyan-400 font-bold">{settings.asire?.cooldownSeconds ?? settings.ai.rotationCooldownSeconds}s</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="15"
-                    max="300"
-                    step="5"
-                    value={settings.asire?.cooldownSeconds ?? settings.ai.rotationCooldownSeconds}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      updateAI({ rotationCooldownSeconds: val });
-                      updateASIRE({ cooldownSeconds: val });
-                      onUpdateBotState({ rotationCooldownSeconds: val });
-                    }}
-                    className="w-full accent-cyan-400"
-                  />
-                </div>
-
-                {/* Hysteresis Numeric Controls */}
-                <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-800 font-mono text-[11px]">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-slate-400">Min Score Delta (pts)</span>
-                    <input
-                      type="number"
-                      min="2"
-                      max="40"
-                      value={settings.asire?.minScoreImprovement ?? DEFAULT_ASIRE_POLICY.minScoreImprovement}
-                      onChange={(e) => updateASIRE({ minScoreImprovement: Math.max(2, Math.min(40, Number(e.target.value) || 10)) })}
-                      className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-cyan-300 font-bold"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-slate-400">Confirmations Req.</span>
-                    <input
-                      type="number"
-                      min="1"
-                      max="6"
-                      value={settings.asire?.confirmationEvaluations ?? DEFAULT_ASIRE_POLICY.confirmationEvaluations}
-                      onChange={(e) => updateASIRE({ confirmationEvaluations: Math.max(1, Math.min(6, Number(e.target.value) || 2)) })}
-                      className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-cyan-300 font-bold"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-slate-400">Max Rotations/Session</span>
-                    <input
-                      type="number"
-                      min="1"
-                      max="50"
-                      value={settings.asire?.maxRotationsPerSession ?? DEFAULT_ASIRE_POLICY.maxRotationsPerSession}
-                      onChange={(e) => updateASIRE({ maxRotationsPerSession: Math.max(1, Math.min(50, Number(e.target.value) || 8)) })}
-                      className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-cyan-300 font-bold"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-slate-400">Min Data Quality (%)</span>
-                    <input
-                      type="number"
-                      min="15"
-                      max="95"
-                      value={Math.round((settings.asire?.minDataQualityThreshold ?? DEFAULT_ASIRE_POLICY.minDataQualityThreshold) * 100)}
-                      onChange={(e) => updateASIRE({ minDataQualityThreshold: Math.max(0.15, Math.min(0.95, (Number(e.target.value) || 45) / 100)) })}
-                      className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-cyan-300 font-bold"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Agentic Martingale Parameters */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3 font-mono">
-                <span className="font-bold text-slate-200 text-xs flex items-center gap-1.5 font-sans">
-                  <Zap className="w-3.5 h-3.5 text-amber-400" />
-                  Agentic Martingale Recovery Limits
+              <div className="surface-muted p-4 rounded-xl border border-theme space-y-3 font-mono">
+                <span className="font-bold text-theme-primary text-xs flex items-center gap-1.5 font-sans">
+                  <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Agentic Martingale Recovery Limits</span>
                 </span>
-                <div className="grid grid-cols-2 gap-3 text-[11px]">
+                <div className="grid grid-cols-2 gap-3 text-[11px] tabular-nums">
                   <div className="flex flex-col gap-1">
-                    <span className="text-slate-400">Max Steps: {settings.ai.maxMartingaleRecoverySteps}</span>
+                    <span className="text-theme-muted">
+                      Max Steps: {settings.ai.maxMartingaleRecoverySteps}
+                    </span>
                     <input
                       type="range"
                       min="1"
                       max="5"
                       value={settings.ai.maxMartingaleRecoverySteps}
                       onChange={(e) => updateAI({ maxMartingaleRecoverySteps: Number(e.target.value) })}
-                      className="accent-amber-400"
+                      className="accent-amber-400 h-6"
                     />
                   </div>
                   <div className="flex flex-col gap-1">
-                    <span className="text-slate-400">Multiplier: {settings.ai.martingaleMultiplier.toFixed(2)}x</span>
+                    <span className="text-theme-muted">
+                      Multiplier: {settings.ai.martingaleMultiplier.toFixed(2)}x
+                    </span>
                     <input
                       type="range"
                       min="1.2"
@@ -1272,50 +1691,47 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       step="0.05"
                       value={settings.ai.martingaleMultiplier}
                       onChange={(e) => updateAI({ martingaleMultiplier: parseFloat(e.target.value) })}
-                      className="accent-amber-400"
+                      className="accent-amber-400 h-6"
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Gemini API Key Management & Model Selector */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3 font-sans">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-100 flex items-center gap-1.5">
-                    <Key className="w-4 h-4 text-cyan-400" />
-                    Gemini API Keys & Model Selector
+              <div className="surface-muted p-4 rounded-xl border border-theme space-y-3 font-sans">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-theme-primary flex items-center gap-1.5">
+                    <Key className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <span>Gemini API Keys &amp; Model Strategy</span>
                   </span>
-                  <span className="text-[10px] font-mono text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/30">
-                    Smart Fallback Active
+                  <span className="text-[10px] font-mono text-cyan-400">
+                    {settings.ai.geminiApiKeys?.length || 0} Custom Keys
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-400">
-                  Add one or more Gemini API keys for high-availability streaming and auto-rotation. Select preferred model or keep Auto.
+                <p className="text-[11px] text-theme-muted">
+                  Optional client-supplied Gemini keys stored locally for key rotation, or keep Auto to use server defaults.
                 </p>
 
-                {/* Model Selector */}
-                <div className="space-y-1.5 pt-2 border-t border-slate-800 font-mono text-xs">
-                  <span className="text-slate-300 font-bold block">Active Model Strategy</span>
+                <div className="space-y-1.5 pt-2 border-t border-theme font-mono text-xs">
+                  <span className="text-theme-secondary font-bold block">Model Routing</span>
                   <div className="grid grid-cols-2 gap-1.5">
                     {[
-                      { id: 'auto', label: '🤖 Auto (Smart Router)' },
-                      { id: 'gemini-4-hydrogen', label: '⚡ Gemini 4 Hydrogen' },
-                      { id: 'gemini-3.7-flash', label: '🔥 Gemini 3.7 Flash' },
-                      { id: 'gemini-flash-latest', label: '🚀 Flash Latest' },
-                      { id: 'gemini-3.1-flash-lite', label: '💡 Flash Lite' },
-                      { id: 'gemini-4-argon', label: '🧠 Gemini 4 Argon (Pro)' },
-                      { id: 'gemini-4-carbon', label: '🔬 Gemini 4 Carbon' },
+                      { id: 'auto', label: 'Auto (Smart Router)' },
+                      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+                      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+                      { id: 'gemini-2.5-flash-lite', label: 'Flash Lite' },
                     ].map((m) => (
                       <button
                         key={m.id}
+                        type="button"
                         onClick={() => {
                           updateAI({ selectedModel: m.id });
+                          triggerHaptic('selection');
                           sound.play('click');
                         }}
-                        className={`py-2 px-2.5 rounded-lg border text-left font-bold transition-all ${
+                        className={`min-h-[44px] py-2 px-2.5 rounded-lg border text-left font-bold text-[11px] transition-all cursor-pointer ${
                           (settings.ai.selectedModel || 'auto') === m.id
-                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-sm'
-                            : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
+                            : 'surface-card text-theme-muted border-theme hover:text-theme-primary'
                         }`}
                       >
                         {m.label}
@@ -1324,18 +1740,20 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   </div>
                 </div>
 
-                {/* API Key Management */}
-                <div className="space-y-2 pt-2 border-t border-slate-800">
-                  <span className="text-slate-300 font-bold text-xs block">Configured API Keys ({settings.ai.geminiApiKeys?.length || 0})</span>
+                <div className="space-y-2 pt-2 border-t border-theme">
+                  <span className="text-theme-secondary font-bold text-xs block">
+                    Configured API Keys ({settings.ai.geminiApiKeys?.length || 0})
+                  </span>
                   <div className="flex gap-2">
                     <input
                       type="password"
                       value={newApiKeyInput}
                       onChange={(e) => setNewApiKeyInput(e.target.value)}
                       placeholder="Paste Gemini API Key (AIza...)"
-                      className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500"
+                      className="flex-1 min-h-[44px] surface-card border border-theme rounded-lg px-3 py-2 text-xs font-mono text-theme-primary outline-none focus:border-cyan-500"
                     />
                     <button
+                      type="button"
                       onClick={() => {
                         const trimmed = newApiKeyInput.trim();
                         if (!trimmed) return;
@@ -1343,9 +1761,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                         const keys = existing.includes(trimmed) ? existing : [...existing, trimmed];
                         updateAI({ geminiApiKeys: keys });
                         setNewApiKeyInput('');
+                        triggerHaptic('success');
                         sound.play('win');
                       }}
-                      className="px-3 py-1.5 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono font-bold rounded-lg text-xs"
+                      className="min-h-[44px] px-3.5 py-2 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono font-bold rounded-lg text-xs cursor-pointer shrink-0"
                     >
                       Add Key
                     </button>
@@ -1353,17 +1772,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   {settings.ai.geminiApiKeys && settings.ai.geminiApiKeys.length > 0 && (
                     <div className="space-y-1.5 max-h-32 overflow-y-auto pt-1">
                       {settings.ai.geminiApiKeys.map((k, idx) => (
-                        <div key={idx} className="flex items-center justify-between bg-slate-900 border border-slate-800 px-2.5 py-1.5 rounded-lg font-mono text-xs">
-                          <span className="text-slate-300 truncate max-w-[220px]">
+                        <div
+                          key={idx}
+                          className="flex items-center justify-between surface-card border border-theme px-3 py-2 rounded-lg font-mono text-xs"
+                        >
+                          <span className="text-theme-secondary truncate max-w-[220px] tabular-nums">
                             {k.slice(0, 6)}...{k.slice(-4)}
                           </span>
                           <button
+                            type="button"
                             onClick={() => {
                               const keys = settings.ai.geminiApiKeys.filter((_, i) => i !== idx);
                               updateAI({ geminiApiKeys: keys });
+                              triggerHaptic('light');
                               sound.play('click');
                             }}
-                            className="text-rose-400 hover:text-rose-300 text-[10px] font-bold"
+                            className="min-h-[36px] px-2 text-rose-400 hover:text-rose-300 text-[11px] font-bold cursor-pointer"
                           >
                             Remove
                           </button>
@@ -1376,65 +1800,197 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </div>
           )}
 
-          {/* VIEW: AGENT VOICE & CADENCE */}
-          {activeCategory === 'voice' && (
-            <div className="space-y-4 text-xs font-sans">
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Headphones className="w-4 h-4 text-cyan-400" />
-                    <span className="font-bold text-slate-100">Voice Feedback Engine</span>
-                  </div>
-                  <button
-                    onClick={() => {
-                      const next = !settings.audio.voiceEnabled;
-                      updateAudio({ voiceEnabled: next });
-                      sound.play('toggle');
-                    }}
-                    className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
-                      settings.audio.voiceEnabled ? 'bg-cyan-500' : 'bg-slate-800'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${
-                        settings.audio.voiceEnabled ? 'translate-x-5' : ''
-                      }`}
-                    />
-                  </button>
-                </div>
+          {/* 6. APPEARANCE & ACCESSIBILITY */}
+          {activeCategory === 'appearance' && (
+            <div className="space-y-4 font-sans text-xs">
+              <div className="grid grid-cols-2 gap-1.5 p-1 surface-muted rounded-xl border border-theme font-mono">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppearanceTab('themes');
+                    triggerHaptic('selection');
+                  }}
+                  className={`min-h-[40px] rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    appearanceTab === 'themes'
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'text-theme-muted hover:text-theme-primary'
+                  }`}
+                >
+                  <Palette className="w-3.5 h-3.5" />
+                  <span>Themes</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppearanceTab('display');
+                    triggerHaptic('selection');
+                  }}
+                  className={`min-h-[40px] rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    appearanceTab === 'display'
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'text-theme-muted hover:text-theme-primary'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>Display &amp; Motion</span>
+                </button>
               </div>
 
-              {/* Persona Selector */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-2">
-                <span className="font-bold text-slate-200 block">Agent Voice Persona</span>
+              {appearanceTab === 'themes' ? (
+                <ThemeSelectorPanel />
+              ) : (
+                <div className="space-y-4">
+                  <div className="surface-muted p-4 rounded-xl border border-theme flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-bold text-theme-primary block">Haptic Feedback</span>
+                      <span className="text-[11px] text-theme-muted">
+                        Subtle tactile vibration on order actions &amp; toggles
+                      </span>
+                    </div>
+                    {renderToggle(
+                      settings.interface.hapticsEnabled ?? true,
+                      () => {
+                        updateInterface({ hapticsEnabled: !(settings.interface.hapticsEnabled ?? true) });
+                        sound.play('toggle');
+                      },
+                      'Haptic feedback'
+                    )}
+                  </div>
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-bold text-theme-primary block">Reduced Motion</span>
+                      <span className="text-[11px] text-theme-muted">
+                        Minimizes UI transitions &amp; disables non-essential motion
+                      </span>
+                    </div>
+                    {renderToggle(
+                      settings.interface.reducedMotion ?? false,
+                      () => {
+                        updateInterface({ reducedMotion: !(settings.interface.reducedMotion ?? false) });
+                        sound.play('toggle');
+                      },
+                      'Reduced motion'
+                    )}
+                  </div>
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-bold text-theme-primary block">Compact Mobile Density</span>
+                      <span className="text-[11px] text-theme-muted">
+                        Optimizes card padding for compact viewports
+                      </span>
+                    </div>
+                    {renderToggle(
+                      settings.interface.compactMode,
+                      () => {
+                        updateInterface({ compactMode: !settings.interface.compactMode });
+                        sound.play('toggle');
+                      },
+                      'Compact mobile density'
+                    )}
+                  </div>
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary">Visible Candlesticks on Chart</span>
+                      <span className="font-mono text-cyan-400 font-bold tabular-nums">
+                        {settings.interface.visibleCandlesCount}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="50"
+                      max="200"
+                      step="10"
+                      value={settings.interface.visibleCandlesCount}
+                      onChange={(e) =>
+                        updateInterface({ visibleCandlesCount: Number(e.target.value) })
+                      }
+                      className="w-full accent-cyan-400 h-6"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 7. VOICE & FEEDBACK */}
+          {activeCategory === 'voice_feedback' && (
+            <div className="space-y-4 text-xs font-sans">
+              <div className="surface-muted p-4 rounded-xl border border-theme flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Volume2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <div>
+                    <span className="font-bold text-theme-primary block">Execution Sound Effects</span>
+                    <span className="text-[11px] text-theme-muted">
+                      Order chimes, win/loss alerts &amp; switch tones
+                    </span>
+                  </div>
+                </div>
+                {renderToggle(
+                  settings.audio.soundEnabled,
+                  () => {
+                    updateAudio({ soundEnabled: !settings.audio.soundEnabled });
+                    sound.play('toggle');
+                  },
+                  'Execution sound effects'
+                )}
+              </div>
+
+              <div className="surface-muted p-4 rounded-xl border border-theme flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Headphones className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <div>
+                    <span className="font-bold text-theme-primary block">Voice Feedback Engine</span>
+                    <span className="text-[11px] text-theme-muted">
+                      Spoken trade briefings &amp; alert callouts
+                    </span>
+                  </div>
+                </div>
+                {renderToggle(
+                  settings.audio.voiceEnabled,
+                  () => {
+                    updateAudio({ voiceEnabled: !settings.audio.voiceEnabled });
+                    sound.play('toggle');
+                  },
+                  'Voice feedback engine'
+                )}
+              </div>
+
+              <div className="surface-muted p-4 rounded-xl border border-theme space-y-2.5">
+                <span className="font-bold text-theme-primary block">Agent Voice Persona</span>
                 <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
                   {Object.values(AGENT_PERSONAS).map((p) => (
                     <button
                       key={p.id}
+                      type="button"
                       onClick={() => {
                         updateAudio({ voicePersona: p.id });
                         voice.setPersona(p.id);
+                        triggerHaptic('selection');
                         sound.play('click');
                       }}
-                      className={`p-2 rounded-lg border text-left flex flex-col gap-0.5 transition-all ${
+                      className={`min-h-[48px] p-2.5 rounded-lg border text-left flex flex-col gap-0.5 transition-all cursor-pointer ${
                         settings.audio.voicePersona === p.id
                           ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
-                          : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                          : 'surface-card text-theme-muted border-theme hover:text-theme-primary'
                       }`}
                     >
                       <span className="font-bold text-xs">{p.name}</span>
-                      <span className="text-[10px] text-slate-500">{p.role}</span>
+                      <span className="text-[10px] opacity-80">{p.role}</span>
                     </button>
                   ))}
                 </div>
               </div>
 
-              {/* Speed & Pitch Controls */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3 font-mono">
+              <div className="surface-muted p-4 rounded-xl border border-theme space-y-3 font-mono">
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-400">Cadence Speed (Rate)</span>
-                    <span className="text-cyan-300 font-bold">{settings.audio.voiceRate.toFixed(2)}x</span>
+                    <span className="text-theme-muted">Cadence Speed (Rate)</span>
+                    <span className="text-cyan-400 font-bold tabular-nums">
+                      {settings.audio.voiceRate.toFixed(2)}x
+                    </span>
                   </div>
                   <input
                     type="range"
@@ -1443,14 +1999,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     step="0.05"
                     value={settings.audio.voiceRate}
                     onChange={(e) => updateAudio({ voiceRate: parseFloat(e.target.value) })}
-                    className="w-full accent-cyan-400"
+                    className="w-full accent-cyan-400 h-6"
                   />
                 </div>
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-400">Audio Pitch</span>
-                    <span className="text-teal-300 font-bold">{settings.audio.voicePitch.toFixed(2)}x</span>
+                    <span className="text-theme-muted">Audio Pitch</span>
+                    <span className="text-teal-400 font-bold tabular-nums">
+                      {settings.audio.voicePitch.toFixed(2)}x
+                    </span>
                   </div>
                   <input
                     type="range"
@@ -1459,313 +2017,282 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     step="0.05"
                     value={settings.audio.voicePitch}
                     onChange={(e) => updateAudio({ voicePitch: parseFloat(e.target.value) })}
-                    className="w-full accent-teal-400"
+                    className="w-full accent-teal-400 h-6"
                   />
                 </div>
 
-                <div className="flex items-center gap-2 pt-1">
-                  <button
-                    onClick={() => voice.testCadence()}
-                    className="flex-1 py-2 bg-slate-900 hover:bg-slate-850 text-cyan-300 border border-cyan-500/30 rounded-lg flex items-center justify-center gap-1.5 font-bold"
-                  >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>Test Voice Briefing</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    voice.testCadence();
+                  }}
+                  className="w-full min-h-[44px] py-2 surface-card hover:border-cyan-500/50 text-cyan-400 border border-cyan-500/30 rounded-xl flex items-center justify-center gap-1.5 font-bold cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>Test Voice Briefing</span>
+                </button>
               </div>
             </div>
           )}
 
-          {/* VIEW: INTERFACE & DISPLAY */}
-          {activeCategory === 'interface' && (
+          {/* 8. CONNECTIVITY & DATA */}
+          {activeCategory === 'connectivity_data' && (
             <div className="space-y-4 font-sans text-xs">
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Volume2 className="w-4 h-4 text-cyan-400" />
-                    <div>
-                      <span className="font-bold text-slate-100 block">Sound Effects</span>
-                      <span className="text-[11px] text-slate-400">Order execution chimes & alert audio</span>
+              <div className="grid grid-cols-2 gap-1.5 p-1 surface-muted rounded-xl border border-theme font-mono">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConnectivityTab('connection');
+                    triggerHaptic('selection');
+                  }}
+                  className={`min-h-[40px] rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    connectivityTab === 'connection'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-theme-muted hover:text-theme-primary'
+                  }`}
+                >
+                  <Wifi className="w-3.5 h-3.5" />
+                  <span>Connection</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConnectivityTab('data');
+                    triggerHaptic('selection');
+                  }}
+                  className={`min-h-[40px] rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    connectivityTab === 'data'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-theme-muted hover:text-theme-primary'
+                  }`}
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  <span>Backup &amp; Reset</span>
+                </button>
+              </div>
+
+              {connectivityTab === 'connection' ? (
+                <div className="space-y-4">
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3 font-mono">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary font-sans">
+                        Deriv WebSocket Gateway
+                      </span>
+                      <span
+                        className={`font-bold flex items-center gap-1.5 ${
+                          isWsConnected ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            isWsConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                          }`}
+                        />
+                        {isWsConnected ? 'ONLINE' : 'OFFLINE'}
+                      </span>
                     </div>
-                  </div>
-                  <button
-                    onClick={() => {
-                      const next = !settings.audio.soundEnabled;
-                      updateAudio({ soundEnabled: next });
-                      sound.play('toggle');
-                    }}
-                    className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
-                      settings.audio.soundEnabled ? 'bg-cyan-500' : 'bg-slate-800'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${
-                        settings.audio.soundEnabled ? 'translate-x-5' : ''
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="font-bold text-slate-100 block">Compact Mobile Density</span>
-                    <span className="text-[11px] text-slate-400">Optimizes spacing for small viewports</span>
-                  </div>
-                  <button
-                    onClick={() => {
-                      updateInterface({ compactMode: !settings.interface.compactMode });
-                      sound.play('toggle');
-                    }}
-                    className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
-                      settings.interface.compactMode ? 'bg-cyan-500' : 'bg-slate-800'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white transition-transform ${
-                        settings.interface.compactMode ? 'translate-x-5' : ''
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-100">Visible Candlesticks on Chart</span>
-                  <span className="font-mono text-cyan-400 font-bold">{settings.interface.visibleCandlesCount}</span>
-                </div>
-                <input
-                  type="range"
-                  min="50"
-                  max="200"
-                  step="10"
-                  value={settings.interface.visibleCandlesCount}
-                  onChange={(e) => updateInterface({ visibleCandlesCount: Number(e.target.value) })}
-                  className="w-full accent-cyan-400"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* VIEW: CONNECTION & NETWORK */}
-          {activeCategory === 'connection' && (
-            <div className="space-y-4 font-sans text-xs">
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3 font-mono">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-100 font-sans">Deriv WebSocket Gateway</span>
-                  <span className="text-emerald-400 font-bold flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    ONLINE
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-slate-400 text-[11px]">
-                  <span>Ping Latency:</span>
-                  <span className="text-cyan-300 font-bold">
-                    {pingTestLatency !== null ? `${pingTestLatency} ms` : `${latencyMs || 35} ms`}
-                  </span>
-                </div>
-                <button
-                  onClick={handleRunPingTest}
-                  disabled={isTestingPing}
-                  className="w-full py-2 bg-slate-900 hover:bg-slate-850 text-cyan-300 border border-cyan-500/40 rounded-xl font-bold flex items-center justify-center gap-2 transition-all"
-                >
-                  <RotateCcw className={`w-3.5 h-3.5 ${isTestingPing ? 'animate-spin' : ''}`} />
-                  <span>{isTestingPing ? 'Testing Ping...' : 'Ping Deriv Gateway Now'}</span>
-                </button>
-              </div>
-
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3 font-mono">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-100 font-sans">Deriv App ID</span>
-                  <button
-                    onClick={() => updateConnection({ derivAppId: '33zsnNh6YJ2HWm30oZZJR' })}
-                    className="text-[10px] text-cyan-400 underline"
-                  >
-                    Reset (33zsnNh6YJ2HWm30oZZJR)
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  value={settings.connection.derivAppId}
-                  onChange={(e) => updateConnection({ derivAppId: e.target.value.trim() })}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 outline-none font-mono"
-                />
-
-                <div className="flex items-center justify-between pt-2 border-t border-slate-800">
-                  <span className="font-bold text-slate-100 font-sans">OAuth Redirect URL</span>
-                  <button
-                    onClick={() =>
-                      updateConnection({ derivRedirectUrl: 'https://deriv-ai-trader-pro.ai.studio/' })
-                    }
-                    className="text-[10px] text-cyan-400 underline"
-                  >
-                    Reset Default
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  value={settings.connection.derivRedirectUrl || 'https://deriv-ai-trader-pro.ai.studio/'}
-                  onChange={(e) => updateConnection({ derivRedirectUrl: e.target.value.trim() })}
-                  placeholder="https://deriv-ai-trader-pro.ai.studio/"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 outline-none font-mono text-xs"
-                />
-              </div>
-
-              <button
-                onClick={onOpenTokenModal}
-                className="w-full py-2.5 bg-gradient-to-r from-rose-600/20 to-red-600/20 text-rose-300 border border-rose-500/40 rounded-xl font-mono font-bold flex items-center justify-center gap-2"
-              >
-                <Key className="w-4 h-4 text-rose-400" />
-                <span>Open Deriv In-App Login Screen</span>
-              </button>
-            </div>
-          )}
-
-          {/* VIEW: DATA, BACKUP & RESET */}
-          {activeCategory === 'data' && (
-            <div className="space-y-4 font-sans text-xs">
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-100">Export Terminal Settings</span>
-                  <span className="text-[10px] text-slate-400 font-mono">JSON v{settings.version}</span>
-                </div>
-                <p className="text-[11px] text-slate-400">
-                  Download a backup file containing all your custom indicators, risk limits, personas, and configurations.
-                </p>
-                <button
-                  onClick={handleExportJSON}
-                  className="w-full py-2.5 bg-slate-900 hover:bg-slate-850 text-cyan-300 border border-cyan-500/40 rounded-xl font-mono font-bold flex items-center justify-center gap-2"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download Settings JSON</span>
-                </button>
-                {exportNotice && (
-                  <p className="text-[11px] text-emerald-400 font-mono">{exportNotice}</p>
-                )}
-              </div>
-
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 space-y-3">
-                <span className="font-bold text-slate-100 block">Import Settings JSON</span>
-                <textarea
-                  rows={3}
-                  value={importJsonText}
-                  onChange={(e) => setImportJsonText(e.target.value)}
-                  placeholder="Paste terminal settings JSON here..."
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs text-slate-200 font-mono outline-none"
-                />
-                <button
-                  onClick={handleImportJSON}
-                  disabled={!importJsonText.trim()}
-                  className="w-full py-2 bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 border border-indigo-500/40 rounded-xl font-mono font-bold flex items-center justify-center gap-2 disabled:opacity-50"
-                >
-                  <Upload className="w-4 h-4" />
-                  <span>Apply Imported Settings</span>
-                </button>
-                {importNotice && (
-                  <p
-                    className={`text-[11px] font-mono ${
-                      importNotice.success ? 'text-emerald-400' : 'text-rose-400'
-                    }`}
-                  >
-                    {importNotice.message}
-                  </p>
-                )}
-              </div>
-
-              {/* Reset to Factory Defaults */}
-              <div className="bg-rose-950/20 p-4 rounded-xl border border-rose-500/30 space-y-3">
-                <span className="font-bold text-rose-300 block">Factory Reset</span>
-                <p className="text-[11px] text-slate-400">
-                  Restores all execution stakes, durations, indicators, and risk shields to initial calibrated factory defaults.
-                </p>
-                {showResetConfirm ? (
-                  <div className="flex gap-2">
+                    <div className="flex items-center justify-between text-theme-muted text-[11px]">
+                      <span>Measured Ping Latency:</span>
+                      <span className="text-cyan-400 font-bold tabular-nums">
+                        {effectiveLatency !== null ? `${Math.round(effectiveLatency)} ms` : 'Unavailable'}
+                      </span>
+                    </div>
                     <button
-                      onClick={() => {
-                        resetToDefaults();
-                        setShowResetConfirm(false);
-                      }}
-                      className="flex-1 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-lg font-mono font-bold"
+                      type="button"
+                      onClick={handleRunPingTest}
+                      disabled={isTestingPing}
+                      className="w-full min-h-[44px] py-2 surface-card text-cyan-400 border border-cyan-500/40 rounded-xl font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
                     >
-                      Confirm Reset
-                    </button>
-                    <button
-                      onClick={() => setShowResetConfirm(false)}
-                      className="px-4 py-2 bg-slate-800 text-slate-300 rounded-lg font-mono font-bold"
-                    >
-                      Cancel
+                      <RotateCcw className={`w-3.5 h-3.5 ${isTestingPing ? 'animate-spin' : ''}`} />
+                      <span>{isTestingPing ? 'Measuring Latency...' : 'Ping Deriv Gateway'}</span>
                     </button>
                   </div>
-                ) : (
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3 font-mono">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary font-sans">Deriv App ID</span>
+                      <button
+                        type="button"
+                        onClick={() => updateConnection({ derivAppId: '33zsnNh6YJ2HWm30oZZJR' })}
+                        className="text-[11px] text-cyan-400 underline cursor-pointer"
+                      >
+                        Reset Default
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={settings.connection.derivAppId}
+                      onChange={(e) => updateConnection({ derivAppId: e.target.value.trim() })}
+                      className="w-full min-h-[44px] surface-card border border-theme rounded-lg px-3 py-2 text-theme-primary outline-none font-mono"
+                    />
+
+                    <div className="flex items-center justify-between pt-2 border-t border-theme">
+                      <span className="font-bold text-theme-primary font-sans">OAuth Redirect URL</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateConnection({ derivRedirectUrl: 'https://deriv-ai-trader-pro.ai.studio/' })
+                        }
+                        className="text-[11px] text-cyan-400 underline cursor-pointer"
+                      >
+                        Reset Default
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={
+                        settings.connection.derivRedirectUrl ||
+                        'https://deriv-ai-trader-pro.ai.studio/'
+                      }
+                      onChange={(e) => updateConnection({ derivRedirectUrl: e.target.value.trim() })}
+                      placeholder="https://deriv-ai-trader-pro.ai.studio/"
+                      className="w-full min-h-[44px] surface-card border border-theme rounded-lg px-3 py-2 text-theme-primary outline-none font-mono text-xs"
+                    />
+                  </div>
+
                   <button
-                    onClick={() => setShowResetConfirm(true)}
-                    className="w-full py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/40 rounded-xl font-mono font-bold"
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      onOpenTokenModal();
+                    }}
+                    className="w-full min-h-[44px] py-2.5 bg-rose-500/15 text-rose-300 border border-rose-500/40 rounded-xl font-mono font-bold flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    Reset All Settings to Factory Defaults
+                    <Key className="w-4 h-4 text-rose-400" />
+                    <span>Open Deriv Account / Token Manager</span>
                   </button>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-theme-primary">Export Terminal Settings</span>
+                      <span className="text-[10px] text-theme-muted font-mono tabular-nums">
+                        JSON v{settings.version}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-theme-muted">
+                      Download a backup of your indicators, risk shields, personas, and theme configuration.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleExportJSON}
+                      className="w-full min-h-[44px] py-2.5 surface-card text-cyan-400 border border-cyan-500/40 rounded-xl font-mono font-bold flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Download Settings JSON</span>
+                    </button>
+                    {exportNotice && (
+                      <p className="text-[11px] text-emerald-400 font-mono">{exportNotice}</p>
+                    )}
+                  </div>
+
+                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
+                    <span className="font-bold text-theme-primary block">Import Settings JSON</span>
+                    <textarea
+                      rows={3}
+                      value={importJsonText}
+                      onChange={(e) => setImportJsonText(e.target.value)}
+                      placeholder="Paste terminal settings JSON here..."
+                      className="w-full surface-card border border-theme rounded-lg p-2.5 text-xs text-theme-primary font-mono outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleImportJSON}
+                      disabled={!importJsonText.trim()}
+                      className="w-full min-h-[44px] py-2 bg-indigo-500/25 hover:bg-indigo-500/40 text-indigo-200 border border-indigo-500/40 rounded-xl font-mono font-bold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Upload className="w-4 h-4" />
+                      <span>Apply Imported Settings</span>
+                    </button>
+                    {importNotice && (
+                      <p
+                        className={`text-[11px] font-mono ${
+                          importNotice.success ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {importNotice.message}
+                      </p>
+                    )}
+                  </div>
+
+                  {onClearHistory && (
+                    <div className="surface-muted p-4 rounded-xl border border-theme space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-theme-primary">Local Trade Cache</span>
+                        <span className="font-mono text-[11px] text-theme-muted tabular-nums">
+                          {closedTradesCount} closed trades
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('medium');
+                          onClearHistory();
+                        }}
+                        disabled={closedTradesCount === 0}
+                        className="w-full min-h-[44px] py-2 surface-card border border-theme text-theme-secondary hover:text-rose-400 rounded-xl font-mono font-bold disabled:opacity-40 cursor-pointer"
+                      >
+                        Clear Local Closed History
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="bg-rose-500/10 p-4 rounded-xl border border-rose-500/30 space-y-3">
+                    <span className="font-bold text-rose-300 block">Factory Reset</span>
+                    <p className="text-[11px] text-theme-muted">
+                      Restores execution defaults, indicators, and risk shields to factory configuration.
+                    </p>
+                    {showResetConfirm ? (
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resetToDefaults();
+                            setShowResetConfirm(false);
+                            triggerHaptic('success');
+                          }}
+                          className="flex-1 min-h-[44px] py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-lg font-mono font-bold cursor-pointer"
+                        >
+                          Confirm Reset
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowResetConfirm(false)}
+                          className="min-h-[44px] px-4 py-2 surface-card border border-theme text-theme-secondary rounded-lg font-mono font-bold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setShowResetConfirm(true)}
+                        className="w-full min-h-[44px] py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/40 rounded-xl font-mono font-bold cursor-pointer"
+                      >
+                        Reset All Settings to Factory Defaults
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
-          )}
-
-          {/* VIEW: THEMES & VISUALS */}
-          {activeCategory === 'theme' && <ThemeSelectorPanel />}
-
-          {/* VIEW: PERFORMANCE MATRIX */}
-          {activeCategory === 'performance' && (
-            <SymbolPerformanceMatrix
-              allowedSymbols={botState.allowedRotationSymbols}
-              closedTrades={closedTrades}
-              selectedSymbol={selectedSymbol}
-              onSelectSymbol={onSymbolChange}
-              currency={currency}
-              regime={regime}
-              asireSnapshot={symbolIntelligenceEngine.getSnapshot()}
-              onClearQuarantine={(sym) => symbolIntelligenceEngine.clearQuarantine(sym)}
-              onOpenAutoRotationConfig={() => setActiveCategory('sbagent')}
-            />
-          )}
-
-          {/* VIEW: SBAGENT.MD */}
-          {activeCategory === 'sbagent' && (
-            <SubAgentSettingsView
-              botState={botState}
-              onUpdateBotState={onUpdateBotState}
-              selectedSymbol={selectedSymbol}
-              onSymbolChange={onSymbolChange}
-              isAutonomousRunning={isAutonomousRunning}
-              onToggleAutonomous={onToggleAutonomous}
-              onOpenFullModal={onOpenSubAgentModal}
-            />
-          )}
-
-          {/* VIEW: SPATIAL PROCESSING METRICS */}
-          {activeCategory === 'spatial' && (
-            <SpatialProcessingMetricsView
-              symbol={selectedSymbol}
-              currentPrice={currentPrice}
-              indicators={indicators}
-              regime={regime}
-              riskMetrics={riskMetrics}
-              onSelectSymbol={onSymbolChange}
-              autonomousSymbolChange={botState.autonomousSymbolChange ?? true}
-              onToggleAutonomousChange={(enabled) =>
-                onUpdateBotState({ autonomousSymbolChange: enabled })
-              }
-            />
           )}
         </div>
 
         {/* Footer */}
-        <div className="p-3 bg-slate-950/80 border-t border-slate-800 flex items-center justify-between text-xs font-mono shrink-0">
-          <span className="text-[10px] text-slate-500">
-            sbatomic v4.1 • Persistent Settings Hub
+        <div className="p-3 surface-elevated border-t border-theme flex items-center justify-between text-xs font-mono shrink-0">
+          <span className="text-[10px] text-theme-muted">
+            SBAtomic 4.1 · Persistent Configuration
           </span>
           <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg font-bold"
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              onClose();
+            }}
+            className="min-h-[44px] px-4 py-2 surface-muted border border-theme text-theme-primary rounded-lg font-bold cursor-pointer"
           >
             Done
           </button>

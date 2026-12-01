@@ -109,7 +109,16 @@ export class DerivWebSocketClient {
   private subscriptions = new Map<string, LogicalSubscription>();
   private rateLimitHistory = new Map<RateLimitCategory, number[]>();
   private perSymbolCandles = new Map<string, { candles: Candle[]; granularity: number; updatedAt: number }>();
-  private perSymbolLastTick = new Map<string, { epoch: number; quote: number; receivedAt: number }>();
+  private perSymbolLastTick = new Map<
+    string,
+    { epoch: number; quote: number; receivedAt: number; isSyntheticFromCandle?: boolean }
+  >();
+  private perSymbolFeedHealth = new Map<
+    string,
+    { lastSuccessfulFetchAt: number; lastError?: string; errorCount: number }
+  >();
+  private inFlightCandleRequests = new Map<string, Promise<Candle[]>>();
+  private activeCandidateTickSymbols = new Set<string>();
   private activeSymbolsCache: { symbols: Set<string>; rawList: any[]; fetchedAt: number } | null = null;
 
   private wsFactory: (url: string) => WebSocketLike;
@@ -290,12 +299,22 @@ export class DerivWebSocketClient {
 
   private recordMarketPayload(data: any): void {
     if (!data || typeof data !== 'object') return;
+    const now = Date.now();
     if (data.msg_type === 'tick' && data.tick?.symbol) {
       const sym = String(data.tick.symbol);
       const quote = Number(data.tick.quote ?? data.tick.price);
-      const epoch = Number(data.tick.epoch || Math.floor(Date.now() / 1000));
+      const epoch = Number(data.tick.epoch || Math.floor(now / 1000));
       if (Number.isFinite(quote)) {
-        this.perSymbolLastTick.set(sym, { epoch, quote, receivedAt: Date.now() });
+        this.perSymbolLastTick.set(sym, {
+          epoch,
+          quote,
+          receivedAt: now,
+          isSyntheticFromCandle: false,
+        });
+        this.perSymbolFeedHealth.set(sym, {
+          lastSuccessfulFetchAt: now,
+          errorCount: 0,
+        });
       }
     } else if (data.msg_type === 'candles' && Array.isArray(data.candles)) {
       const reqSymbol = String(data.echo_req?.ticks_history || '');
@@ -314,14 +333,22 @@ export class DerivWebSocketClient {
           this.perSymbolCandles.set(reqSymbol, {
             candles: normalized,
             granularity: gran,
-            updatedAt: Date.now(),
+            updatedAt: now,
+          });
+          this.perSymbolFeedHealth.set(reqSymbol, {
+            lastSuccessfulFetchAt: now,
+            errorCount: 0,
           });
           const latest = normalized[normalized.length - 1];
-          this.perSymbolLastTick.set(reqSymbol, {
-            epoch: latest.epoch,
-            quote: latest.close,
-            receivedAt: Date.now(),
-          });
+          const existingTick = this.perSymbolLastTick.get(reqSymbol);
+          if (!existingTick || existingTick.isSyntheticFromCandle || latest.epoch > existingTick.epoch) {
+            this.perSymbolLastTick.set(reqSymbol, {
+              epoch: latest.epoch,
+              quote: latest.close,
+              receivedAt: now,
+              isSyntheticFromCandle: true,
+            });
+          }
         }
       }
     }
@@ -1676,24 +1703,42 @@ export class DerivWebSocketClient {
 
   public getCachedSymbolTick(
     symbol: string
-  ): { epoch: number; quote: number; receivedAt: number } | null {
+  ): { epoch: number; quote: number; receivedAt: number; isSyntheticFromCandle?: boolean } | null {
     const entry = this.perSymbolLastTick.get(symbol);
+    return entry ? { ...entry } : null;
+  }
+
+  public getSymbolFeedHealth(symbol: string): {
+    lastSuccessfulFetchAt: number;
+    lastError?: string;
+    errorCount: number;
+  } | null {
+    const entry = this.perSymbolFeedHealth.get(symbol);
     return entry ? { ...entry } : null;
   }
 
   public seedSymbolMarketData(symbol: string, candles: Candle[], granularity = 60): void {
     if (!symbol || !Array.isArray(candles) || candles.length === 0) return;
+    const now = Date.now();
     this.perSymbolCandles.set(symbol, {
       candles: [...candles],
       granularity,
-      updatedAt: Date.now(),
+      updatedAt: now,
+    });
+    this.perSymbolFeedHealth.set(symbol, {
+      lastSuccessfulFetchAt: now,
+      errorCount: 0,
     });
     const last = candles[candles.length - 1];
-    this.perSymbolLastTick.set(symbol, {
-      epoch: last.epoch,
-      quote: last.close,
-      receivedAt: Date.now(),
-    });
+    const existingTick = this.perSymbolLastTick.get(symbol);
+    if (!existingTick || existingTick.isSyntheticFromCandle || last.epoch > existingTick.epoch) {
+      this.perSymbolLastTick.set(symbol, {
+        epoch: last.epoch,
+        quote: last.close,
+        receivedAt: now,
+        isSyntheticFromCandle: true,
+      });
+    }
   }
 
   public async fetchActiveSymbols(force = false): Promise<string[]> {
@@ -1728,47 +1773,79 @@ export class DerivWebSocketClient {
 
   public async fetchCandlesAsync(symbol: string, granularity = 60, count = 120): Promise<Candle[]> {
     if (!symbol || !this.isConnected()) return [];
-    const res = await this.requestPublicOrPrimary<any>(
-      {
-        ticks_history: symbol,
-        end: 'latest',
-        count,
-        style: 'candles',
-        granularity,
-      },
-      { category: 'other', timeoutMs: 8000 }
-    );
-    if (Array.isArray(res?.candles) && res.candles.length > 0) {
-      const normalized: Candle[] = res.candles
-        .map((c: any) => ({
-          epoch: Number(c.epoch),
-          open: Number(c.open),
-          high: Number(c.high),
-          low: Number(c.low),
-          close: Number(c.close),
-        }))
-        .filter((c: Candle) => Number.isFinite(c.epoch) && Number.isFinite(c.close));
-      if (normalized.length > 0) {
-        this.perSymbolCandles.set(symbol, {
-          candles: normalized,
-          granularity,
-          updatedAt: Date.now(),
-        });
-        const latest = normalized[normalized.length - 1];
-        this.perSymbolLastTick.set(symbol, {
-          epoch: latest.epoch,
-          quote: latest.close,
-          receivedAt: Date.now(),
-        });
-      }
-      return normalized;
+    const reqKey = `${symbol}:${granularity}:${count}`;
+    const existingFlight = this.inFlightCandleRequests.get(reqKey);
+    if (existingFlight) {
+      return existingFlight;
     }
-    return [];
+
+    const promise = (async () => {
+      try {
+        const res = await this.requestPublicOrPrimary<any>(
+          {
+            ticks_history: symbol,
+            end: 'latest',
+            count,
+            style: 'candles',
+            granularity,
+          },
+          { category: 'other', timeoutMs: 8000 }
+        );
+        const now = Date.now();
+        if (Array.isArray(res?.candles) && res.candles.length > 0) {
+          const normalized: Candle[] = res.candles
+            .map((c: any) => ({
+              epoch: Number(c.epoch),
+              open: Number(c.open),
+              high: Number(c.high),
+              low: Number(c.low),
+              close: Number(c.close),
+            }))
+            .filter((c: Candle) => Number.isFinite(c.epoch) && Number.isFinite(c.close));
+          if (normalized.length > 0) {
+            this.perSymbolCandles.set(symbol, {
+              candles: normalized,
+              granularity,
+              updatedAt: now,
+            });
+            this.perSymbolFeedHealth.set(symbol, {
+              lastSuccessfulFetchAt: now,
+              errorCount: 0,
+            });
+            const latest = normalized[normalized.length - 1];
+            const existingTick = this.perSymbolLastTick.get(symbol);
+            if (!existingTick || existingTick.isSyntheticFromCandle || latest.epoch > existingTick.epoch) {
+              this.perSymbolLastTick.set(symbol, {
+                epoch: latest.epoch,
+                quote: latest.close,
+                receivedAt: now,
+                isSyntheticFromCandle: true,
+              });
+            }
+          }
+          return normalized;
+        }
+        return [];
+      } catch (err: any) {
+        const prev = this.perSymbolFeedHealth.get(symbol);
+        this.perSymbolFeedHealth.set(symbol, {
+          lastSuccessfulFetchAt: prev?.lastSuccessfulFetchAt || 0,
+          lastError: redactTokenFromLog(err?.message || 'Candle fetch failed'),
+          errorCount: (prev?.errorCount || 0) + 1,
+        });
+        throw err;
+      } finally {
+        this.inFlightCandleRequests.delete(reqKey);
+      }
+    })();
+
+    this.inFlightCandleRequests.set(reqKey, promise);
+    return promise;
   }
 
   public async fetchContractsForSymbol(symbol: string, currency?: string): Promise<boolean> {
     if (!symbol) return false;
-    if (acde.getCachedMetadata(symbol, 'CALL')) return true;
+    if (acde.getCachedMetadata(symbol, 'CALL') && acde.getCachedMetadata(symbol, 'PUT')) return true;
     if (!this.isAuthorized() || this.connectionState !== 'ONLINE') return false;
 
     try {
@@ -1802,6 +1879,7 @@ export class DerivWebSocketClient {
   }): Promise<{
     eligible: boolean;
     reasons: string[];
+    rejectionCodes?: string[];
     brokerAvailable: boolean;
     contractsSupported: boolean;
     dataFresh: boolean;
@@ -1810,11 +1888,13 @@ export class DerivWebSocketClient {
     payout?: number;
   }> {
     const reasons: string[] = [];
+    const rejectionCodes: string[] = [];
     const connected = this.isConnected();
     if (!connected) {
       return {
         eligible: false,
         reasons: ['Deriv WebSocket is disconnected.'],
+        rejectionCodes: ['BROKER_UNAVAILABLE'],
         brokerAvailable: false,
         contractsSupported: false,
         dataFresh: false,
@@ -1826,6 +1906,7 @@ export class DerivWebSocketClient {
     const activeSymbols = await this.fetchActiveSymbols();
     if (activeSymbols.length > 0 && !activeSymbols.includes(params.symbol)) {
       brokerAvailable = false;
+      rejectionCodes.push('BROKER_UNAVAILABLE');
       reasons.push(`Symbol ${params.symbol} is unavailable or suspended on Deriv active_symbols.`);
     }
 
@@ -1837,7 +1918,15 @@ export class DerivWebSocketClient {
         const meta = acde.getCachedMetadata(params.symbol, targetType);
         if (!meta) {
           contractsSupported = false;
+          rejectionCodes.push('CONTRACT_UNSUPPORTED');
           reasons.push(`Contract type ${targetType} not supported for ${params.symbol}.`);
+        } else if (params.duration !== undefined && params.durationUnit) {
+          const unit = fromDerivDurationUnit(params.durationUnit);
+          if (unit && !meta.supportedUnits.includes(unit)) {
+            contractsSupported = false;
+            rejectionCodes.push('CONTRACT_UNSUPPORTED');
+            reasons.push(`Duration unit ${unit} not supported on ${params.symbol} for ${targetType}.`);
+          }
         }
       }
     }
@@ -1855,21 +1944,36 @@ export class DerivWebSocketClient {
     const maxAgeMs = params.maxDataAgeMs ?? 120_000;
     const now = Date.now();
     const tick = this.getCachedSymbolTick(params.symbol);
-    const latestEpochMs = Math.max(
-      tick?.receivedAt ?? 0,
-      tick?.epoch ? tick.epoch * 1000 : 0,
-      cachedCandles?.updatedAt ?? 0
-    );
+    const liveBrokerTickMs =
+      tick && !tick.isSyntheticFromCandle && tick.epoch
+        ? tick.epoch < 1_000_000_000_000
+          ? tick.epoch * 1000
+          : tick.epoch
+        : 0;
+    const latestCandle = cachedCandles?.candles?.[cachedCandles.candles.length - 1];
+    const latestCandleMs = latestCandle?.epoch
+      ? latestCandle.epoch < 1_000_000_000_000
+        ? latestCandle.epoch * 1000
+        : latestCandle.epoch
+      : 0;
+
+    // Never allow local fetch timestamp (`updatedAt`/`receivedAt`) to mask stale broker epochs!
+    const latestBrokerEpochMs = Math.max(liveBrokerTickMs, latestCandleMs);
     const dataFresh = Boolean(
       cachedCandles &&
         cachedCandles.candles.length >= 20 &&
-        latestEpochMs > 0 &&
-        now - latestEpochMs <= maxAgeMs
+        latestBrokerEpochMs > 0 &&
+        now - latestBrokerEpochMs <= maxAgeMs
     );
     if (!cachedCandles || cachedCandles.candles.length < 20) {
+      rejectionCodes.push('INSUFFICIENT_HISTORY');
       reasons.push(`Insufficient candle history for ${params.symbol}.`);
     } else if (!dataFresh) {
-      reasons.push(`Market feed for ${params.symbol} is stale.`);
+      if (liveBrokerTickMs > 0 && now - liveBrokerTickMs > maxAgeMs) {
+        rejectionCodes.push('STALE_TICK');
+      }
+      rejectionCodes.push('STALE_CANDLES');
+      reasons.push(`Market feed for ${params.symbol} has stale broker timestamps (${Math.round((now - latestBrokerEpochMs) / 1000)}s old).`);
     }
 
     let proposalVerified = true;
@@ -1895,6 +1999,7 @@ export class DerivWebSocketClient {
         payout = quote.payout;
       } catch (err: any) {
         proposalVerified = false;
+        rejectionCodes.push('CONTRACT_UNSUPPORTED');
         reasons.push(err?.message || `Deriv proposal check failed for ${params.symbol}.`);
       }
     }
@@ -1902,6 +2007,7 @@ export class DerivWebSocketClient {
     return {
       eligible: brokerAvailable && contractsSupported && dataFresh && proposalVerified && reasons.length === 0,
       reasons,
+      rejectionCodes: rejectionCodes.length > 0 ? Array.from(new Set(rejectionCodes)) : undefined,
       brokerAvailable,
       contractsSupported,
       dataFresh,
@@ -2098,7 +2204,7 @@ export class DerivWebSocketClient {
   }> {
     const [portRes, stmtRes] = await Promise.allSettled([
       this.request<any>({ portfolio: 1 }, { category: 'portfolio_profit' }),
-      this.request<any>({ statement: 1, limit: 25 }, { category: 'balance_statement' }),
+      this.request<any>({ statement: 1, limit: 50 }, { category: 'balance_statement' }),
     ]);
 
     const portfolioVerified =
@@ -2112,6 +2218,13 @@ export class DerivWebSocketClient {
 
     const openContracts = portfolioVerified ? portRes.value.portfolio.contracts : [];
     const settledTransactions = statementVerified ? stmtRes.value.statement.transactions : [];
+
+    // Ensure live proposal_open_contract streams are active for every open broker contract
+    for (const c of openContracts) {
+      if (c?.contract_id !== undefined && c?.contract_id !== null) {
+        this.subscribeProposalOpenContract(c.contract_id);
+      }
+    }
 
     return { openContracts, settledTransactions, portfolioVerified, statementVerified };
   }
@@ -2332,16 +2445,40 @@ export class DerivWebSocketClient {
   public subscribeTicks(symbol: string): void {
     if (this.activeSymbol && this.activeSymbol !== symbol) {
       const prevKey = `ticks:${this.activeSymbol}`;
-      const prevSub = this.subscriptions.get(prevKey);
-      if (prevSub?.subscriptionId) {
-        this.forgetSubscription(prevKey);
-      } else {
-        this.subscriptions.delete(prevKey);
-        this.sendOnPublicOrPrimary({ forget_all: 'ticks' });
+      if (!this.activeCandidateTickSymbols.has(this.activeSymbol)) {
+        const prevSub = this.subscriptions.get(prevKey);
+        if (prevSub?.subscriptionId) {
+          this.forgetSubscription(prevKey);
+        } else {
+          this.subscriptions.delete(prevKey);
+        }
       }
     }
     this.activeSymbol = symbol;
     this.ensureSubscription(`ticks:${symbol}`, { ticks: symbol, subscribe: 1 });
+  }
+
+  /**
+   * Maintains a bounded pool of live tick streams for non-active candidate symbols
+   * without disrupting the primary chart stream or forgetting other managed streams.
+   */
+  public ensureCandidateTickSubscriptions(symbols: string[], maxCandidateStreams = 4): void {
+    const cleanTargets = Array.from(
+      new Set(symbols.filter((s) => typeof s === 'string' && s.trim() && s !== this.activeSymbol))
+    ).slice(0, Math.max(0, maxCandidateStreams));
+    const desired = new Set(cleanTargets);
+
+    for (const existing of Array.from(this.activeCandidateTickSymbols)) {
+      if (!desired.has(existing) && existing !== this.activeSymbol) {
+        this.activeCandidateTickSymbols.delete(existing);
+        this.forgetSubscription(`ticks:${existing}`);
+      }
+    }
+
+    for (const sym of desired) {
+      this.activeCandidateTickSymbols.add(sym);
+      this.ensureSubscription(`ticks:${sym}`, { ticks: sym, subscribe: 1 });
+    }
   }
 
   public requestProposal(params: {

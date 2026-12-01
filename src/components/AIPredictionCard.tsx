@@ -11,12 +11,12 @@ import {
   Zap,
   Volume2,
   Square,
-  Radio,
 } from 'lucide-react';
 import { AIPredictionResult } from '../types/trading';
 import { acde, formatDurationLabel } from '../lib/adaptiveDurationEngine';
 import { voice } from '../lib/voiceEngine';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
 import { VoiceWaveform } from './VoiceWaveformIndicator';
 
 interface AIPredictionCardProps {
@@ -42,27 +42,28 @@ export const AIPredictionCard: React.FC<AIPredictionCardProps> = ({
   }, []);
 
   const handleToggleVoiceBriefing = () => {
+    if (!prediction) return;
+    triggerHaptic('light');
     sound.play('click');
     if (isSpeaking) {
       voice.stop();
     } else {
       voice.speakMarketBriefing({
         symbol,
-        regime: prediction?.regime_verdict || 'Equilibrium State',
-        winProb: prediction?.ai_predicted_win_probability ?? 0.65,
-        recommendation: prediction?.recommendation ?? 'BUY',
-        catalyst: prediction?.primary_catalyst,
-        reason: prediction?.reason,
+        regime: prediction.regime_verdict || 'Unavailable',
+        winProb: prediction.ai_predicted_win_probability ?? 0,
+        recommendation: prediction.recommendation,
+        catalyst: prediction.primary_catalyst,
+        reason: prediction.reason,
       });
     }
   };
 
   const isBuy = prediction?.recommendation === 'BUY';
   const isSell = prediction?.recommendation === 'SELL';
-  const isHold = prediction?.recommendation === 'HOLD' || !prediction;
-
-  const winProb = prediction?.ai_predicted_win_probability ?? 0.5;
-  const winProbPercent = Math.round(winProb * 100);
+  const hasWinProb = typeof prediction?.ai_predicted_win_probability === 'number' && Number.isFinite(prediction.ai_predicted_win_probability);
+  const winProbPercent = hasWinProb ? Math.round(prediction!.ai_predicted_win_probability * 100) : null;
+  const hasSignalConf = typeof prediction?.confidence_score === 'number' && Number.isFinite(prediction.confidence_score);
 
   const recValidation = React.useMemo(() => {
     if (!prediction?.duration_recommendation) return null;
@@ -73,135 +74,133 @@ export const AIPredictionCard: React.FC<AIPredictionCardProps> = ({
     );
   }, [prediction?.duration_recommendation, symbol]);
 
-  const getStatusTheme = () => {
-    if (isBuy) {
-      return {
+  const statusTone = !prediction
+    ? {
+        border: 'border-theme',
+        text: 'text-theme-secondary',
+        bar: 'from-slate-600 to-slate-500',
+        icon: <PauseCircle className="w-5 h-5 text-theme-muted" />,
+        label: isLoading ? 'SCANNING MARKET...' : 'NO FORECAST AVAILABLE',
+      }
+    : isBuy
+    ? {
         border: 'border-emerald-500/40',
-        bg: 'from-emerald-950/40 to-slate-900/90',
-        badge: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
         text: 'text-emerald-400',
         bar: 'from-emerald-500 to-teal-400',
         icon: <TrendingUp className="w-5 h-5 text-emerald-400" />,
         label: 'RISE (BUY) FORECAST',
-      };
-    }
-    if (isSell) {
-      return {
+      }
+    : isSell
+    ? {
         border: 'border-rose-500/40',
-        bg: 'from-rose-950/40 to-slate-900/90',
-        badge: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
         text: 'text-rose-400',
         bar: 'from-rose-500 to-pink-500',
         icon: <TrendingDown className="w-5 h-5 text-rose-400" />,
         label: 'FALL (SELL) FORECAST',
+      }
+    : {
+        border: 'border-amber-500/35',
+        text: 'text-amber-300',
+        bar: 'from-amber-500 to-yellow-400',
+        icon: <PauseCircle className="w-5 h-5 text-amber-400" />,
+        label: 'HOLD / CONSOLIDATION',
       };
-    }
-    return {
-      border: 'border-amber-500/30',
-      bg: 'from-amber-950/20 to-slate-900/90',
-      badge: 'bg-amber-500/10 text-amber-300 border-amber-500/30',
-      text: 'text-amber-300',
-      bar: 'from-amber-500 to-yellow-400',
-      icon: <PauseCircle className="w-5 h-5 text-amber-400" />,
-      label: 'HOLD / CONSOLIDATION',
-    };
-  };
-
-  const theme = getStatusTheme();
 
   return (
-    <div
-      className={`flex flex-col gap-4 p-5 bg-gradient-to-br ${theme.bg} border ${theme.border} rounded-xl shadow-xl backdrop-blur-md transition-all duration-300`}
-    >
+    <div className={`flex flex-col gap-3.5 p-4 sm:p-5 surface-card border ${statusTone.border} rounded-xl shadow-lg backdrop-blur-md transition-colors`}>
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <div className="p-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="p-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 shrink-0">
             <Sparkles className="w-4 h-4" />
           </div>
-          <div>
-            <h3 className="text-xs font-bold font-mono tracking-wider text-slate-300">
-              SBAGENT AI MARKET INTELLIGENCE
+          <div className="min-w-0">
+            <h3 className="text-xs font-bold font-mono tracking-wider text-theme-primary">
+              SBAgent AI Market Intelligence
             </h3>
-            <span className="text-[10px] text-slate-400 font-mono flex items-center gap-1.5 flex-wrap">
-              <span>Live quantitative forecast for {symbol}</span>
+            <div className="text-[10px] text-theme-secondary font-mono flex items-center gap-1.5 flex-wrap">
+              <span>Forecast · {symbol}</span>
               {prediction?.context && (() => {
                 const now = Date.now();
                 const isExpired = now > prediction.context.expiresAt || prediction.context.symbol !== symbol;
                 const remSec = Math.max(0, Math.round((prediction.context.expiresAt - now) / 1000));
                 return (
                   <span
-                    className={`px-1.5 py-0.2 rounded text-[9px] border ${
-                      isExpired
-                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
-                        : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                    className={`font-semibold tabular-nums ${
+                      isExpired ? 'text-rose-400' : 'text-emerald-400'
                     }`}
                   >
-                    {isExpired
-                      ? 'STALE / INVALIDATED'
-                      : `FRESH ${remSec}s • ${prediction.context.granularity}s • ${prediction.context.strategyVersion}`}
+                    · {isExpired
+                      ? 'Stale / Invalidated'
+                      : `Fresh ${remSec}s · ${prediction.context.granularity}s · ${prediction.context.strategyVersion}`}
                   </span>
                 );
               })()}
-            </span>
+            </div>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
           <button
+            type="button"
             onClick={handleToggleVoiceBriefing}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono transition-all border ${
+            disabled={!prediction}
+            className={`min-h-[32px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono transition-all border disabled:opacity-40 disabled:cursor-not-allowed ${
               isSpeaking
-                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/60 shadow-md shadow-cyan-500/30'
-                : 'bg-slate-950/60 hover:bg-slate-800 text-slate-300 border-slate-700'
+                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
+                : 'surface-muted text-theme-secondary hover:text-theme-primary border-theme'
             }`}
-            title={isSpeaking ? 'Stop Voice Briefing' : 'Listen to AI Voice Briefing'}
+            title={!prediction ? 'Run a scan first to hear briefing' : isSpeaking ? 'Stop Voice Briefing' : 'Listen to AI Voice Briefing'}
           >
             {isSpeaking ? (
               <>
                 <Square className="w-3 h-3 fill-current text-cyan-300 shrink-0" />
                 <VoiceWaveform barCount={4} height="xs" color="cyan" active={true} />
-                <span className="text-cyan-300 font-semibold tracking-wider text-[11px]">TALKING</span>
+                <span className="text-cyan-300 font-semibold text-[11px]">Stop</span>
               </>
             ) : (
               <>
-                <Volume2 className="w-3 h-3 text-cyan-400" />
-                <span>Hear Brief</span>
+                <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
+                <span className="hidden sm:inline">Brief</span>
               </>
             )}
           </button>
 
           <button
-            onClick={onRefresh}
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              onRefresh();
+            }}
             disabled={isLoading}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/60 hover:bg-slate-800 text-slate-300 border border-slate-700 text-xs font-mono transition-colors"
+            className="min-h-[32px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg surface-muted hover:surface-elevated text-theme-primary border border-theme text-xs font-mono transition-colors disabled:opacity-50"
           >
-            <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin text-cyan-400' : ''}`} />
-            <span>{isLoading ? 'Scanning...' : 'Re-Scan'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-cyan-400' : 'text-cyan-400'}`} />
+            <span>{isLoading ? 'Scanning…' : 'Scan'}</span>
           </button>
         </div>
       </div>
 
       {/* Main Signal Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-slate-950/80 border border-slate-800/80 rounded-xl">
-        <div className="flex items-center gap-3">
-          <div className="p-2 rounded-xl bg-slate-900 border border-slate-800">{theme.icon}</div>
-          <div>
-            <div className={`text-base sm:text-lg font-black font-mono tracking-tight ${theme.text}`}>
-              {theme.label}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 surface-muted border border-theme rounded-xl">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="p-2 rounded-xl surface-card border border-theme shrink-0">{statusTone.icon}</div>
+          <div className="min-w-0">
+            <div className={`text-sm sm:text-base font-black font-mono tracking-tight ${statusTone.text}`}>
+              {statusTone.label}
             </div>
-            <div className="text-[11px] text-slate-400 font-mono flex flex-wrap items-center gap-2">
+            <div className="text-[11px] text-theme-secondary font-mono flex flex-wrap items-center gap-1.5 tabular-nums">
               {recValidation?.valid && recValidation.recommendation ? (
                 <>
                   <span>
                     Horizon:{' '}
-                    <strong className="text-cyan-300">
+                    <strong className="text-cyan-400">
                       {formatDurationLabel(recValidation.recommendation.value, recValidation.recommendation.unit)}
                     </strong>
                   </span>
-                  <span>•</span>
+                  <span>·</span>
                   <span>
-                    Horizon Conf: <strong className="text-slate-200">{recValidation.recommendation.confidence}%</strong>
+                    Horizon Conf: <strong className="text-theme-primary">{recValidation.recommendation.confidence}%</strong>
                   </span>
                 </>
               ) : prediction?.duration_recommendation ? (
@@ -209,34 +208,39 @@ export const AIPredictionCard: React.FC<AIPredictionCardProps> = ({
                   Horizon Rejected ({recValidation?.reason || 'Invalid/Expired'})
                 </span>
               ) : (
-                <span className="text-slate-400">
-                  Horizon: <strong className="text-slate-300">ACDE Pending Scan</strong>
-                </span>
+                <span className="text-theme-muted">Horizon: Unavailable</span>
               )}
-              <span>•</span>
-              <span>Signal Conf: <strong className="text-slate-200">{prediction?.confidence_score ?? 60}%</strong></span>
+              <span>·</span>
+              <span>
+                Signal Conf:{' '}
+                <strong className="text-theme-primary">
+                  {hasSignalConf ? `${prediction!.confidence_score}%` : '--'}
+                </strong>
+              </span>
             </div>
             {recValidation?.valid && recValidation.recommendation && (
-              <div className="text-[10px] text-slate-400 font-mono mt-0.5 truncate max-w-xs" title={recValidation.recommendation.rationale}>
-                {recValidation.recommendation.source} • {recValidation.recommendation.rationale}
+              <div className="text-[10px] text-theme-muted font-mono mt-0.5 truncate max-w-xs" title={recValidation.recommendation.rationale}>
+                {recValidation.recommendation.source} · {recValidation.recommendation.rationale}
               </div>
             )}
           </div>
         </div>
 
         {/* Win Probability Meter */}
-        <div className="flex flex-col items-end gap-1 min-w-[140px]">
-          <div className="text-[10px] uppercase font-mono tracking-wider text-slate-400 flex items-center gap-1">
+        <div className="flex flex-col items-end gap-1 min-w-[130px] tabular-nums">
+          <div className="text-[10px] uppercase font-mono tracking-wider text-theme-secondary flex items-center gap-1">
             <Target className="w-3 h-3 text-cyan-400" />
-            Win Probability
+            <span>Est. Probability</span>
           </div>
           <div className="flex items-center gap-2 w-full justify-end">
-            <span className="font-mono text-base font-black text-slate-100">{winProbPercent}%</span>
-            <div className="w-20 h-2 bg-slate-800 rounded-full overflow-hidden">
+            <span className="font-mono text-base font-black text-theme-primary">
+              {winProbPercent !== null ? `${winProbPercent}%` : '--'}
+            </span>
+            <div className="w-20 h-2 surface-card border border-theme rounded-full overflow-hidden">
               <div
-                className={`h-full bg-gradient-to-r ${theme.bar} rounded-full transition-all duration-500`}
-                style={{ width: `${winProbPercent}%` }}
-              ></div>
+                className={`h-full bg-gradient-to-r ${statusTone.bar} rounded-full transition-all duration-500`}
+                style={{ width: `${winProbPercent ?? 0}%` }}
+              />
             </div>
           </div>
         </div>
@@ -244,49 +248,49 @@ export const AIPredictionCard: React.FC<AIPredictionCardProps> = ({
 
       {/* Catalyst & Regime Verdict */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
-        <div className="p-2.5 bg-slate-950/60 border border-slate-800/80 rounded-lg">
-          <div className="text-[10px] uppercase text-slate-400 flex items-center gap-1 mb-0.5">
+        <div className="p-2.5 surface-muted border border-theme rounded-lg">
+          <div className="text-[10px] uppercase text-theme-muted flex items-center gap-1 mb-0.5">
             <Zap className="w-3 h-3 text-amber-400" /> Primary Catalyst
           </div>
-          <div className="text-slate-200 font-semibold truncate">
-            {prediction?.primary_catalyst || 'Dynamic Momentum Convergence'}
+          <div className="text-theme-primary font-semibold truncate">
+            {prediction?.primary_catalyst || 'Unavailable'}
           </div>
         </div>
 
-        <div className="p-2.5 bg-slate-950/60 border border-slate-800/80 rounded-lg">
-          <div className="text-[10px] uppercase text-slate-400 flex items-center gap-1 mb-0.5">
+        <div className="p-2.5 surface-muted border border-theme rounded-lg">
+          <div className="text-[10px] uppercase text-theme-muted flex items-center gap-1 mb-0.5">
             <Clock className="w-3 h-3 text-cyan-400" /> Regime Verdict
           </div>
-          <div className="text-slate-200 font-semibold truncate">
-            {prediction?.regime_verdict || 'Trend Expansion Phase'}
+          <div className="text-theme-primary font-semibold truncate">
+            {prediction?.regime_verdict || 'Unavailable'}
           </div>
         </div>
       </div>
 
       {/* Tactical Reason */}
-      <div className="p-3 bg-slate-950/80 border border-slate-800/80 rounded-xl text-xs font-sans">
+      <div className="p-3 surface-muted border border-theme rounded-xl text-xs font-sans">
         <div className="text-[10px] uppercase font-mono tracking-wider text-cyan-400 font-bold mb-1">
-          Tactical Analysis & Execution Rationale
+          Suggestion Rationale
         </div>
-        <p className="text-slate-300 leading-relaxed">
+        <p className="text-theme-secondary leading-relaxed">
           {prediction?.reason ||
-            'Analyzing multi-timeframe moving averages, Bollinger band position, and candlestick geometry. Stand by for live forecast update.'}
+            'No live AI forecast generated yet. Trigger a scan to analyze live market indicators and candle structure.'}
         </p>
       </div>
 
       {/* Risk Factors List */}
       {prediction?.risk_factors && prediction.risk_factors.length > 0 && (
         <div className="flex flex-col gap-1.5 text-xs">
-          <div className="text-[10px] uppercase font-mono tracking-wider text-slate-400 flex items-center gap-1">
+          <div className="text-[10px] uppercase font-mono tracking-wider text-theme-muted flex items-center gap-1">
             <ShieldAlert className="w-3 h-3 text-rose-400" /> Risk Watchlist
           </div>
           <div className="flex flex-wrap gap-1.5">
             {prediction.risk_factors.map((risk, i) => (
               <span
                 key={i}
-                className="px-2 py-0.5 bg-slate-950/70 text-slate-300 border border-slate-800 rounded-md text-[11px] font-mono"
+                className="px-2 py-0.5 surface-muted text-theme-secondary border border-theme rounded-md text-[11px] font-mono"
               >
-                ⚠️ {risk}
+                {risk}
               </span>
             ))}
           </div>
@@ -295,3 +299,4 @@ export const AIPredictionCard: React.FC<AIPredictionCardProps> = ({
     </div>
   );
 };
+

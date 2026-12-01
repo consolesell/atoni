@@ -81,15 +81,24 @@ service cloud.firestore {
       && (!('updatedAt' in data) || isValidBoundedStr(data.updatedAt, 64));
     }
 
+    function isTerminalTradeResult(res) {
+      return res in ['WIN', 'LOSS', 'WON', 'LOST', 'SOLD', 'CANCELLED', 'FAILED'];
+    }
+
+    function isValidTradeResult(res) {
+      return res in ['WIN', 'LOSS', 'PENDING', 'OPEN', 'WON', 'LOST', 'SOLD', 'CANCELLED', 'FAILED'];
+    }
+
     function isValidTopLevelTrade(data) {
       return data.uid == request.auth.uid
       && (!('id' in data) || isValidBoundedStr(data.id, 128))
       && (!('contractId' in data) || data.contractId == null || isValidBoundedStr(data.contractId, 128))
+      && (!('contract_id' in data) || data.contract_id == null || isValidBoundedStr(data.contract_id, 128) || data.contract_id is number)
       && (!('symbol' in data) || isValidBoundedStr(data.symbol, 64))
-      && (!('decision' in data) || data.decision in ['BUY', 'SELL', 'CALL', 'PUT', 'HOLD'])
+      && (!('decision' in data) || data.decision in ['BUY', 'SELL', 'CALL', 'PUT', 'HOLD', 'STRONG BUY', 'STRONG SELL'])
       && (!('amount' in data) || (data.amount is number && data.amount >= 0 && data.amount <= 1000000))
       && (!('entryPrice' in data) || data.entryPrice is number)
-      && (!('result' in data) || data.result in ['WIN', 'LOSS', 'PENDING']);
+      && (!('result' in data) || isValidTradeResult(data.result));
     }
 
     function isValidTradingNote(data) {
@@ -129,7 +138,19 @@ service cloud.firestore {
 
       match /tradingHistory/{tradeId} {
         allow get, list: if isOwner(userId);
-        allow create, update: if isOwner(userId) && isValidId(tradeId) && isValidOwnerScopedDoc(incoming(), userId);
+        allow create: if isOwner(userId)
+          && isValidId(tradeId)
+          && isValidOwnerScopedDoc(incoming(), userId)
+          && (!('symbol' in incoming()) || isValidBoundedStr(incoming().symbol, 64))
+          && (!('amount' in incoming()) || (incoming().amount is number && incoming().amount >= 0 && incoming().amount <= 1000000))
+          && (!('result' in incoming()) || isValidTradeResult(incoming().result));
+        allow update: if isOwner(userId)
+          && isValidId(tradeId)
+          && isValidOwnerScopedDoc(incoming(), userId)
+          && (!('symbol' in incoming()) || isValidBoundedStr(incoming().symbol, 64))
+          && (!('amount' in incoming()) || (incoming().amount is number && incoming().amount >= 0 && incoming().amount <= 1000000))
+          && (!('result' in incoming()) || isValidTradeResult(incoming().result))
+          && (!('result' in existing()) || !isTerminalTradeResult(existing().result) || !('result' in incoming()) || isTerminalTradeResult(incoming().result));
         allow delete: if isOwner(userId);
       }
 

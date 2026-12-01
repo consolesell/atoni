@@ -1,4 +1,5 @@
 import { Candle, TechnicalIndicators, MarketRegime, TradingAgent, TradeRecord } from '../types/trading';
+import { isWinningTrade } from './contractLifecycle';
 import { analyzeAllIndicators, detectCandlestickPattern } from './indicators';
 import { runAlgorithmicDecisionEngine } from './decisionEngine';
 import { evaluateSniperConfluence } from './sniperEngine';
@@ -251,7 +252,7 @@ export function runHistoricalBacktest(params: {
     }
   }
 
-  const wins = trades.filter((t) => t.result === 'WIN').length;
+  const wins = trades.filter((t) => isWinningTrade(t)).length;
   const losses = trades.length - wins;
   const winRate = trades.length > 0 ? Number(((wins / trades.length) * 100).toFixed(1)) : 0;
   const totalProfit = trades.filter((t) => t.profit > 0).reduce((acc, t) => acc + t.profit, 0);

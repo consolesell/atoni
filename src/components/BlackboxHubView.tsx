@@ -1,18 +1,12 @@
 import React from 'react';
 import {
   Cpu,
-  Activity,
-  Zap,
   ShieldCheck,
   Crosshair,
   Lock,
-  ArrowRight,
-  Sliders,
-  Sparkles,
   Layers,
   Flame,
   Radio,
-  TrendingUp,
   CheckCircle2,
   AlertTriangle,
   Play,
@@ -32,6 +26,8 @@ import {
 import { SniperConfluenceResult } from '../types/sniper';
 import { sound } from '../lib/soundEngine';
 import { Holographic3DVisualizer } from './Holographic3DVisualizer';
+import { formatMoney } from '../lib/currency';
+import { triggerHaptic } from '../lib/haptics';
 
 interface BlackboxHubViewProps {
   symbol: string;
@@ -51,6 +47,9 @@ interface BlackboxHubViewProps {
   botEnabled: boolean;
   onToggleBot: () => void;
   balance: number;
+  currency?: string;
+  decimals?: number;
+  latencyMs?: number | null;
   onSelectSymbol?: (symbol: string) => void;
 }
 
@@ -72,49 +71,56 @@ export const BlackboxHubView: React.FC<BlackboxHubViewProps> = ({
   botEnabled,
   onToggleBot,
   balance,
+  currency = 'USD',
+  decimals = 2,
+  latencyMs = null,
   onSelectSymbol,
 }) => {
-  const stability = marketStability?.stabilityIndex ?? 82;
-  const isStable = marketStability?.isStable ?? true;
-  const winProb = highestWinGate?.winProbabilityScore ?? 74;
+  const stability = marketStability?.stabilityIndex ?? null;
+  const isStable = marketStability?.isStable ?? null;
+  const winProb = highestWinGate?.winProbabilityScore ?? null;
+  const confidencePct =
+    decision?.confidence != null ? `${Math.round(decision.confidence * 100)}%` : '--';
 
   return (
-    <div className="flex flex-col gap-6 p-4 sm:p-6 bg-slate-950/80 border border-slate-800 rounded-2xl backdrop-blur-xl shadow-2xl">
+    <div className="flex flex-col gap-5 p-4 sm:p-6 surface-card border border-theme rounded-2xl shadow-2xl">
       {/* Header Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-4 p-5 bg-gradient-to-r from-slate-900 via-cyan-950/40 to-slate-900 border border-cyan-500/30 rounded-2xl relative overflow-hidden">
-        <div className="absolute -right-8 -top-8 w-48 h-48 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
-        
-        <div className="flex items-center gap-3.5 z-10">
-          <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-slate-950 shadow-lg shadow-cyan-500/25">
-            <Cpu className="w-7 h-7" />
+      <div className="flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5 surface-muted border border-cyan-500/30 rounded-2xl relative overflow-hidden">
+        <div className="flex items-center gap-3.5 z-10 min-w-0">
+          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-slate-950 shadow-lg shadow-cyan-500/20 shrink-0">
+            <Cpu className="w-6 h-6" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-lg sm:text-xl font-extrabold text-white tracking-tight font-sans">
-                AUTONOMOUS INTELLIGENCE HUB (BLACKBOX)
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base sm:text-xl font-extrabold text-theme-primary tracking-tight font-sans">
+                AUTONOMOUS INTELLIGENCE HUB
               </h2>
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 animate-pulse">
-                CORE 4.1 ACTIVE
+              <span className="text-xs font-mono text-cyan-400">
+                · {botEnabled ? 'AUTONOMOUS ACTIVE' : 'MONITORING'}
               </span>
             </div>
-            <p className="text-xs text-slate-400 font-mono mt-0.5">
-              Encapsulates High-Speed Data Streams • Strategy Reasoning • Agentic Decisions • Trade Execution
+            <p className="text-xs text-theme-secondary font-sans mt-0.5">
+              Live Data Streams · Strategy Reasoning · Gatekeeping · Execution Protection
             </p>
           </div>
         </div>
 
         {/* Master Bot & Live Equity Actions */}
-        <div className="flex items-center gap-2.5 z-10">
-          <div className="px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800 font-mono text-xs text-slate-300">
-            Bal: <strong className="text-emerald-400">${balance.toFixed(2)}</strong>
+        <div className="flex flex-wrap items-center gap-2.5 z-10">
+          <div className="px-3 py-2 rounded-xl surface-card border border-theme font-mono tabular-nums text-xs text-theme-secondary">
+            Balance: <strong className="text-emerald-400">{formatMoney(balance, currency)}</strong>
           </div>
 
           <button
-            onClick={onToggleBot}
-            className={`flex items-center gap-2 px-5 py-2.5 rounded-xl font-mono font-black text-xs sm:text-sm tracking-wider transition-all shadow-lg ${
+            type="button"
+            onClick={() => {
+              triggerHaptic('medium');
+              onToggleBot();
+            }}
+            className={`min-h-[44px] flex items-center gap-2 px-5 py-2.5 rounded-xl font-mono font-black text-xs sm:text-sm tracking-wider transition-colors shadow-md ${
               botEnabled
-                ? 'bg-rose-500 hover:bg-rose-600 text-white shadow-rose-500/25'
-                : 'bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 shadow-cyan-500/25 font-black'
+                ? 'bg-rose-500 hover:bg-rose-600 text-white'
+                : 'bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950'
             }`}
           >
             {botEnabled ? (
@@ -140,325 +146,353 @@ export const BlackboxHubView: React.FC<BlackboxHubViewProps> = ({
         indicators={indicators}
         regime={regime}
         agents={agents}
-        height={260}
+        height={240}
       />
 
       {/* 4 Unified Architecture Pipelines */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* PIPELINE 1: High-Speed Data Streams */}
-        <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-xl flex flex-col gap-3 relative overflow-hidden group hover:border-cyan-500/40 transition-all">
+        <div className="p-4 surface-muted border border-theme rounded-xl flex flex-col gap-3">
           <div className="flex items-center justify-between text-xs font-mono">
             <span className="text-cyan-400 font-bold flex items-center gap-1.5">
-              <Radio className="w-3.5 h-3.5 animate-pulse" />
+              <Radio className="w-3.5 h-3.5" />
               1. DATA STREAMS
             </span>
-            <span className="text-[10px] text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-500/30">
-              OPTIMAL
+            <span className="text-[10px] text-emerald-400">
+              {currentPrice > 0 ? 'LIVE FEED' : 'AWAITING TICK'}
             </span>
           </div>
 
-          <div className="space-y-2 text-xs font-mono">
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Selected Asset:</span>
-              <span className="font-bold text-white">{symbol}</span>
+          <div className="space-y-2 text-xs font-mono tabular-nums">
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Selected Asset</span>
+              <span className="font-bold text-theme-primary">{symbol}</span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Spot Ticker:</span>
-              <span className="font-bold text-cyan-300">${currentPrice}</span>
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Spot Price</span>
+              <span className="font-bold text-cyan-400">
+                {currentPrice > 0 ? currentPrice.toFixed(decimals) : '--'}
+              </span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Stream Latency:</span>
-              <span className="font-bold text-emerald-400">&lt; 18ms</span>
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Ping Latency</span>
+              <span className={`font-bold ${latencyMs != null ? 'text-emerald-400' : 'text-theme-muted'}`}>
+                {latencyMs != null && Number.isFinite(latencyMs) ? `${Math.round(latencyMs)} ms` : 'Unavailable'}
+              </span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Micro Noise Ratio:</span>
-              <span className="font-bold text-slate-200">
-                {marketStability?.noiseRatio ? `${marketStability.noiseRatio}x` : '1.1x'}
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Micro Noise Ratio</span>
+              <span className="font-bold text-theme-primary">
+                {marketStability?.noiseRatio != null ? `${marketStability.noiseRatio.toFixed(2)}x` : '--'}
               </span>
             </div>
           </div>
         </div>
 
         {/* PIPELINE 2: Strategy Reasoning */}
-        <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-xl flex flex-col gap-3 relative overflow-hidden group hover:border-cyan-500/40 transition-all">
+        <div className="p-4 surface-muted border border-theme rounded-xl flex flex-col gap-3">
           <div className="flex items-center justify-between text-xs font-mono">
             <span className="text-purple-400 font-bold flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5" />
               2. STRATEGY REASONING
             </span>
-            <span className="text-[10px] text-purple-300 bg-purple-950/60 px-2 py-0.5 rounded border border-purple-500/30">
-              4 AGENTS
+            <span className="text-[10px] text-purple-300 tabular-nums">
+              {agents.length} AGENTS
             </span>
           </div>
 
-          <div className="space-y-2 text-xs font-mono">
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Consensus Action:</span>
-              <span className={`font-bold ${decision?.action.includes('BUY') ? 'text-emerald-400' : decision?.action.includes('SELL') ? 'text-rose-400' : 'text-slate-300'}`}>
+          <div className="space-y-2 text-xs font-mono tabular-nums">
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Consensus Action</span>
+              <span
+                className={`font-bold ${
+                  decision?.action.includes('BUY')
+                    ? 'text-emerald-400'
+                    : decision?.action.includes('SELL')
+                    ? 'text-rose-400'
+                    : 'text-theme-primary'
+                }`}
+              >
                 {decision?.action || 'EVALUATING'}
               </span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">RSI / Volatility:</span>
-              <span className="font-bold text-slate-200">
-                {indicators?.rsiNow?.toFixed(1) || '50.0'} / {((indicators?.volatility || 0.003) * 100).toFixed(2)}%
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">RSI / Volatility</span>
+              <span className="font-bold text-theme-primary">
+                {indicators?.rsiNow != null ? indicators.rsiNow.toFixed(1) : '--'} /{' '}
+                {indicators?.volatility != null ? `${(indicators.volatility * 100).toFixed(2)}%` : '--'}
               </span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Pattern Signal:</span>
-              <span className="font-bold text-amber-300 truncate max-w-[120px]">
-                {indicators?.pattern?.pattern?.replace(/_/g, ' ') || 'Geometric scan'}
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Pattern Signal</span>
+              <span className="font-bold text-amber-400 truncate max-w-[125px]">
+                {indicators?.pattern?.pattern && indicators.pattern.pattern !== 'NONE'
+                  ? indicators.pattern.pattern.replace(/_/g, ' ')
+                  : '--'}
               </span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Confidence:</span>
-              <span className="font-bold text-purple-300">
-                {Math.round((decision?.confidence || 0.6) * 100)}%
-              </span>
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Confidence</span>
+              <span className="font-bold text-purple-300">{confidencePct}</span>
             </div>
           </div>
         </div>
 
         {/* PIPELINE 3: Agentic Decisions & Stability Gatekeeper */}
-        <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-xl flex flex-col gap-3 relative overflow-hidden group hover:border-cyan-500/40 transition-all">
-          <div className="flex items-center justify-between text-xs font-mono">
+        <div className="p-4 surface-muted border border-theme rounded-xl flex flex-col gap-3">
+          <div className="flex items-center justify-between text-xs font-mono tabular-nums">
             <span className="text-amber-400 font-bold flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5" />
-              3. AGENTIC DECISIONING
+              3. GATEKEEPING
             </span>
-            <span className={`text-[10px] px-2 py-0.5 rounded border ${isStable ? 'text-emerald-400 bg-emerald-950/60 border-emerald-500/30' : 'text-amber-400 bg-amber-950/60 border-amber-500/30'}`}>
-              MSI: {stability}%
+            <span className={`text-[10px] ${isStable === true ? 'text-emerald-400' : isStable === false ? 'text-amber-400' : 'text-theme-muted'}`}>
+              MSI: {stability != null ? `${stability}%` : '--'}
             </span>
           </div>
 
-          <div className="space-y-2 text-xs font-mono">
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Win Filter Gate:</span>
-              <span className={`font-bold ${highestWinGate?.passed ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {highestWinGate?.passed ? 'PASSED (0 Gamble)' : 'FILTERED'}
+          <div className="space-y-2 text-xs font-mono tabular-nums">
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Win Filter Gate</span>
+              <span
+                className={`font-bold ${
+                  !highestWinGate
+                    ? 'text-theme-muted'
+                    : highestWinGate.passed
+                    ? 'text-emerald-400'
+                    : 'text-rose-400'
+                }`}
+              >
+                {!highestWinGate ? 'CALCULATING' : highestWinGate.passed ? 'PASSED' : 'FILTERED'}
               </span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Quality Grade:</span>
-              <span className="font-bold text-cyan-300">{highestWinGate?.qualityGrade || 'A'} ({winProb}%)</span>
-            </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Martingale State:</span>
-              <span className="font-bold text-amber-300">
-                ${martingaleState.currentStake.toFixed(2)} (Step {martingaleState.currentStep}/3)
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Quality Grade</span>
+              <span className="font-bold text-cyan-400">
+                {highestWinGate
+                  ? `${highestWinGate.qualityGrade} (${winProb != null ? `${winProb}%` : '--'})`
+                  : '--'}
               </span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Recovery Mode:</span>
-              <span className="font-bold text-slate-200">{martingaleState.recoveryMode}</span>
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Martingale State</span>
+              <span className="font-bold text-amber-400">
+                {formatMoney(martingaleState.currentStake, currency)} ({martingaleState.currentStep}/3)
+              </span>
+            </div>
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Recovery Mode</span>
+              <span className="font-bold text-theme-primary">{martingaleState.recoveryMode}</span>
             </div>
           </div>
         </div>
 
         {/* PIPELINE 4: Execution Engine (Sniper & Profit Lock) */}
-        <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-xl flex flex-col gap-3 relative overflow-hidden group hover:border-cyan-500/40 transition-all">
+        <div className="p-4 surface-muted border border-theme rounded-xl flex flex-col gap-3">
           <div className="flex items-center justify-between text-xs font-mono">
             <span className="text-teal-400 font-bold flex items-center gap-1.5">
               <Crosshair className="w-3.5 h-3.5" />
-              4. TRADE EXECUTION
+              4. EXECUTION
             </span>
-            <span className="text-[10px] text-teal-300 bg-teal-950/60 px-2 py-0.5 rounded border border-teal-500/30">
-              SNIPER TSL
-            </span>
+            <span className="text-[10px] text-teal-400">SNIPER &amp; TSL</span>
           </div>
 
-          <div className="space-y-2 text-xs font-mono">
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Sniper Confluence:</span>
-              <span className={`font-bold ${sniperSetup?.isPrimed ? 'text-emerald-400' : 'text-slate-300'}`}>
-                {sniperSetup?.score ?? 70}% {sniperSetup?.isPrimed ? '(PRIMED)' : ''}
+          <div className="space-y-2 text-xs font-mono tabular-nums">
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Sniper Confluence</span>
+              <span
+                className={`font-bold ${
+                  sniperSetup?.isPrimed
+                    ? 'text-emerald-400'
+                    : sniperSetup
+                    ? 'text-theme-primary'
+                    : 'text-theme-muted'
+                }`}
+              >
+                {sniperSetup ? `${sniperSetup.score}%${sniperSetup.isPrimed ? ' (PRIMED)' : ''}` : '--'}
               </span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Profit Lock Auto:</span>
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Profit Lock Auto</span>
               <span className="font-bold text-amber-400">
-                {trailingStopConfig.profitLockEnabled ? `ON (${trailingStopConfig.profitLockThresholdPercent ?? 50}%)` : 'OFF'}
+                {trailingStopConfig.profitLockEnabled
+                  ? `ON (${trailingStopConfig.profitLockThresholdPercent ?? 50}%)`
+                  : 'OFF'}
               </span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Trailing Stop:</span>
-              <span className="font-bold text-cyan-300">
-                {trailingStopConfig.enabled ? `${trailingStopConfig.distanceValue} ${trailingStopConfig.distanceType}` : 'OFF'}
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Trailing Stop</span>
+              <span className="font-bold text-cyan-400">
+                {trailingStopConfig.enabled
+                  ? `${trailingStopConfig.distanceValue} ${trailingStopConfig.distanceType}`
+                  : 'OFF'}
               </span>
             </div>
-            <div className="flex justify-between items-center bg-slate-950/60 p-2 rounded-lg border border-slate-800/80">
-              <span className="text-slate-400">Duration Bound:</span>
-              <span className="font-bold text-slate-200">
-                {sniperSetup?.recommendedDuration?.label || 'Strict 60s'}
+            <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
+              <span className="text-theme-secondary">Duration Bound</span>
+              <span className="font-bold text-theme-primary">
+                {sniperSetup?.recommendedDuration?.label || 'Adaptive ACDE'}
               </span>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Control Panels: Profit Lock Automation & Agentic Martingale Reasoning ($1 Base Stake) */}
+      {/* Control Panels: Profit Lock Automation & Agentic Martingale */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Module 1: Trailing Stop-Loss & Profit Lock Engine Settings */}
-        <div className="p-4 sm:p-5 bg-slate-900/90 border border-slate-800 rounded-xl flex flex-col gap-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="p-2 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
+        <div className="p-4 sm:p-5 surface-muted border border-theme rounded-xl flex flex-col gap-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="p-2 rounded-lg bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
                 <Lock className="w-4 h-4" />
               </div>
-              <div>
-                <h3 className="text-sm font-bold text-white font-mono flex items-center gap-1.5">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-theme-primary font-mono">
                   PROFIT LOCK AUTOMATION
-                  <span className="text-[10px] text-amber-400 bg-amber-950/80 px-2 py-0.5 rounded border border-amber-500/40">
-                    TRAILING STOP DEFENSE
-                  </span>
                 </h3>
-                <p className="text-[11px] text-slate-400 font-sans">
-                  Ratchets trailing stop protection when threshold is reached and executes live Deriv market resale upon stop trigger.
+                <p className="text-xs text-theme-secondary font-sans">
+                  Tightens trailing stop protection when target threshold is reached and executes early sell on trigger.
                 </p>
               </div>
             </div>
 
-            <label className="relative inline-flex items-center cursor-pointer">
+            <label className="relative inline-flex items-center cursor-pointer shrink-0">
               <input
                 type="checkbox"
                 checked={trailingStopConfig.profitLockEnabled ?? true}
                 onChange={(e) => {
                   sound.play('toggle');
+                  triggerHaptic('light');
                   onUpdateTrailingStopConfig({
                     ...trailingStopConfig,
                     profitLockEnabled: e.target.checked,
                   });
                 }}
                 className="sr-only peer"
+                aria-label="Toggle Profit Lock Automation"
               />
               <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
             </label>
           </div>
 
-          {/* Threshold Selection */}
-          <div className="flex flex-col gap-2 bg-slate-950/60 p-3.5 rounded-xl border border-slate-800">
-            <div className="flex items-center justify-between text-xs font-mono">
-              <span className="text-slate-300">Target Profit Lock Threshold:</span>
+          <div className="flex flex-col gap-2 surface-card p-3.5 rounded-xl border border-theme">
+            <div className="flex items-center justify-between text-xs font-mono tabular-nums">
+              <span className="text-theme-secondary">Target Profit Lock Threshold</span>
               <span className="font-bold text-amber-400">
                 {trailingStopConfig.profitLockThresholdPercent ?? 50}% of Max Payout
               </span>
             </div>
 
-            <div className="grid grid-cols-4 gap-2 text-xs font-mono">
+            <div className="grid grid-cols-4 gap-2 text-xs font-mono tabular-nums">
               {[25, 50, 75, 100].map((pct) => (
                 <button
                   key={pct}
                   type="button"
                   onClick={() => {
                     sound.play('click');
+                    triggerHaptic('light');
                     onUpdateTrailingStopConfig({
                       ...trailingStopConfig,
                       profitLockThresholdPercent: pct,
                     });
                   }}
-                  className={`py-1.5 rounded-lg font-bold border transition-all ${
+                  className={`min-h-[40px] py-1.5 rounded-lg font-bold border transition-colors ${
                     (trailingStopConfig.profitLockThresholdPercent ?? 50) === pct
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm'
-                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                      : 'surface-muted border-theme text-theme-secondary hover:text-theme-primary'
                   }`}
                 >
                   {pct}%
                 </button>
               ))}
             </div>
-            <p className="text-[10px] text-slate-500 font-mono mt-1">
-              • Once open contract reaches {trailingStopConfig.profitLockThresholdPercent ?? 50}% target threshold, trailing stop defense tightens to protect gains until settlement or resale.
+            <p className="text-[11px] text-theme-muted font-sans mt-1">
+              Once an open contract reaches {trailingStopConfig.profitLockThresholdPercent ?? 50}% of peak threshold, trailing stop defense tightens to protect gains.
             </p>
           </div>
         </div>
 
-        {/* Module 4: Advanced Agentic Martingale Reasoning ($1 Base Stake) */}
-        <div className="p-4 sm:p-5 bg-slate-900/90 border border-slate-800 rounded-xl flex flex-col gap-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="p-2 rounded-lg bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">
+        {/* Module 2: Agentic Martingale Reasoning */}
+        <div className="p-4 sm:p-5 surface-muted border border-theme rounded-xl flex flex-col gap-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="p-2 rounded-lg bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 shrink-0">
                 <Flame className="w-4 h-4" />
               </div>
-              <div>
-                <h3 className="text-sm font-bold text-white font-mono flex items-center gap-1.5">
-                  AGENTIC MARTINGALE REASONING
-                  <span className="text-[10px] text-cyan-400 bg-cyan-950/80 px-2 py-0.5 rounded border border-cyan-500/40">
-                    $1.00 BASE ANCHOR
-                  </span>
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-theme-primary font-mono">
+                  AGENTIC RECOVERY SIZING
                 </h3>
-                <p className="text-[11px] text-slate-400 font-sans">
-                  Loss recovery awareness with controlled scaling backed by strict sniper entry confluence.
+                <p className="text-xs text-theme-secondary font-sans">
+                  Controlled recovery scaling anchored at {formatMoney(martingaleState.baseStake, currency)} base stake.
                 </p>
               </div>
             </div>
 
-            <label className="relative inline-flex items-center cursor-pointer">
+            <label className="relative inline-flex items-center cursor-pointer shrink-0">
               <input
                 type="checkbox"
                 checked={martingaleState.enabled}
                 onChange={(e) => {
                   sound.play('toggle');
+                  triggerHaptic('light');
                   onUpdateMartingaleState({ enabled: e.target.checked });
                 }}
                 className="sr-only peer"
+                aria-label="Toggle Agentic Recovery Sizing"
               />
               <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-cyan-500"></div>
             </label>
           </div>
 
-          {/* Recovery State Metrics */}
-          <div className="grid grid-cols-3 gap-2 text-xs font-mono">
-            <div className="bg-slate-950/60 p-2.5 rounded-xl border border-slate-800 flex flex-col gap-1">
-              <span className="text-slate-400 text-[10px]">Base Stake</span>
-              <span className="font-bold text-white">${martingaleState.baseStake.toFixed(2)}</span>
+          <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
+            <div className="surface-card p-2.5 rounded-xl border border-theme flex flex-col gap-1">
+              <span className="text-theme-muted text-[10px]">Base Stake</span>
+              <span className="font-bold text-theme-primary">{formatMoney(martingaleState.baseStake, currency)}</span>
             </div>
-            <div className="bg-slate-950/60 p-2.5 rounded-xl border border-slate-800 flex flex-col gap-1">
-              <span className="text-slate-400 text-[10px]">Current Stake</span>
-              <span className="font-bold text-cyan-300">${martingaleState.currentStake.toFixed(2)}</span>
+            <div className="surface-card p-2.5 rounded-xl border border-theme flex flex-col gap-1">
+              <span className="text-theme-muted text-[10px]">Current Stake</span>
+              <span className="font-bold text-cyan-400">{formatMoney(martingaleState.currentStake, currency)}</span>
             </div>
-            <div className="bg-slate-950/60 p-2.5 rounded-xl border border-slate-800 flex flex-col gap-1">
-              <span className="text-slate-400 text-[10px]">Cycle Drawdown</span>
+            <div className="surface-card p-2.5 rounded-xl border border-theme flex flex-col gap-1">
+              <span className="text-theme-muted text-[10px]">Cycle Drawdown</span>
               <span className={`font-bold ${martingaleState.cumulativeLoss > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
-                ${martingaleState.cumulativeLoss.toFixed(2)}
+                {formatMoney(martingaleState.cumulativeLoss, currency)}
               </span>
             </div>
           </div>
 
-          {/* Tactical Adaptation Cycle Status */}
-          <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800 text-xs font-mono flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-              <span className="text-slate-300 font-bold">
-                {martingaleState.activeTacticalDeepening
-                  ? `Tactical Deepening: Requires ≥${martingaleState.minRecoveryConfluence}% Confluence`
-                  : 'Equilibrium Mode: Base $1 Stake Protected'}
-              </span>
-            </div>
-            <span className="text-[10px] text-slate-400">
-              Recovered: ${martingaleState.recoveredDrawdownAmount.toFixed(2)}
+          <div className="surface-card p-3 rounded-xl border border-theme text-xs font-mono tabular-nums flex flex-wrap items-center justify-between gap-2">
+            <span className="text-theme-primary font-semibold">
+              {martingaleState.activeTacticalDeepening
+                ? `Tactical Deepening: ≥${martingaleState.minRecoveryConfluence}% Confluence`
+                : `Equilibrium: ${formatMoney(martingaleState.baseStake, currency)} Base Protected`}
+            </span>
+            <span className="text-[11px] text-theme-secondary">
+              Recovered: {formatMoney(martingaleState.recoveredDrawdownAmount, currency)}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Market Stability, ASIRE Rotation & Highest-Win Prioritization Bar */}
-      <div className="p-4 bg-slate-900/70 border border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-4 text-xs font-mono">
-        <div className="flex items-center gap-3">
-          <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+      {/* ASIRE Rotation & Stability Bar */}
+      <div className="p-4 surface-muted border border-theme rounded-xl flex flex-wrap items-center justify-between gap-4 text-xs font-mono">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 shrink-0">
             <CheckCircle2 className="w-4 h-4" />
           </div>
-          <div>
-            <span className="font-bold text-white">Highest-Win & ASIRE Rotation:</span>
-            <span className="text-emerald-400 ml-2">
+          <div className="min-w-0">
+            <span className="font-bold text-theme-primary">ASIRE Rotation Governance:</span>
+            <span className="text-emerald-400 ml-2 tabular-nums">
               {asireSnapshot
-                ? `${asireSnapshot.transitionState} • ${asireSnapshot.lastDecision?.action || 'SCAN'} (${asireSnapshot.rotationsThisSession}/${asireSnapshot.policy.maxRotationsPerSession})`
-                : 'Active (Filters all low-probability gamble setups)'}
+                ? `${asireSnapshot.transitionState} · ${asireSnapshot.lastDecision?.action || 'SCAN'} (${asireSnapshot.rotationsThisSession}/${asireSnapshot.policy.maxRotationsPerSession})`
+                : 'Awaiting multi-symbol scan'}
             </span>
             {asireSnapshot?.lastDecision && (
-              <div className="text-[10px] text-slate-400 mt-0.5">
+              <div className="text-[11px] text-theme-secondary mt-0.5 truncate">
                 {asireSnapshot.lastDecision.reason}
                 {asireSnapshot.lastDecision.correlation && (
-                  <span className="ml-2 text-cyan-300">
+                  <span className="ml-2 text-cyan-400">
                     [Corr: {asireSnapshot.lastDecision.correlation.status}]
                   </span>
                 )}
@@ -468,18 +502,19 @@ export const BlackboxHubView: React.FC<BlackboxHubViewProps> = ({
         </div>
 
         {marketStability?.switchRecommended && marketStability.targetStableSymbol && onSelectSymbol && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <span className="text-amber-400 flex items-center gap-1">
               <AlertTriangle className="w-3.5 h-3.5" />
-              Noise high on {symbol}
+              Noise elevated on {symbol}
             </span>
             <button
               type="button"
               onClick={() => {
                 sound.play('click');
+                triggerHaptic('light');
                 onSelectSymbol(marketStability.targetStableSymbol!);
               }}
-              className="px-3 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 font-bold transition-all"
+              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 font-bold transition-colors"
             >
               Switch to {marketStability.targetStableSymbol}
             </button>
@@ -489,3 +524,4 @@ export const BlackboxHubView: React.FC<BlackboxHubViewProps> = ({
     </div>
   );
 };
+

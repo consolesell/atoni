@@ -8,6 +8,7 @@ import {
   DurationGovernancePolicy,
 } from '../types/trading';
 import { acde } from './adaptiveDurationEngine';
+import { isLosingTrade, isSettledClosedResult, isWinningTrade } from './contractLifecycle';
 
 export interface KellyStakeResult {
   recommendedStake: number;
@@ -435,8 +436,9 @@ export function getCalibratedWinProbability(params: CalibratedProbabilityParams)
     source = 'GLOBAL_FALLBACK';
   }
 
-  const samples = activeBucket.length;
-  const wins = activeBucket.filter((t) => t.result === 'WIN').length;
+  const settledBucket = activeBucket.filter((t) => isSettledClosedResult(t.result));
+  const samples = settledBucket.length;
+  const wins = settledBucket.filter((t) => isWinningTrade(t)).length;
 
   // Bayesian Laplace Smoothing: P(W) = (wins + 2) / (samples + 4) from sbagent.md Section 3
   const laplaceEmpiricalRate = (wins + 2) / (samples + 4);
@@ -520,9 +522,9 @@ export function calculateCoreRiskMetrics(
   currentBalance: number,
   startingBalance?: number
 ): CoreRiskMetrics {
-  const settledTrades = trades.filter((t) => t.result === 'WIN' || t.result === 'LOSS');
-  const winningTrades = settledTrades.filter((t) => (t.profit || 0) > 0);
-  const losingTrades = settledTrades.filter((t) => (t.profit || 0) <= 0);
+  const settledTrades = trades.filter((t) => isSettledClosedResult(t.result));
+  const winningTrades = settledTrades.filter((t) => isWinningTrade(t));
+  const losingTrades = settledTrades.filter((t) => isLosingTrade(t));
 
   const grossProfits = winningTrades.reduce((acc, t) => acc + (t.profit || 0), 0);
   const grossLosses = losingTrades.reduce((acc, t) => acc + Math.abs(t.profit || 0), 0);
@@ -590,11 +592,11 @@ export function calculateCoreRiskMetrics(
   let maxConsecutiveLosses = 0;
 
   chronological.forEach((t) => {
-    if (t.result === 'WIN') {
+    if (isWinningTrade(t)) {
       currentWins++;
       currentLosses = 0;
       if (currentWins > maxConsecutiveWins) maxConsecutiveWins = currentWins;
-    } else if (t.result === 'LOSS') {
+    } else if (isLosingTrade(t)) {
       currentLosses++;
       currentWins = 0;
       if (currentLosses > maxConsecutiveLosses) maxConsecutiveLosses = currentLosses;

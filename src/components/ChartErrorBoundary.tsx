@@ -95,25 +95,22 @@ export class ChartErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="w-full h-[400px] sm:h-[480px] bg-slate-950/95 border border-cyan-500/30 rounded-2xl flex flex-col items-center justify-center p-6 text-center shadow-2xl relative overflow-hidden backdrop-blur-md">
+        <div className="w-full h-[400px] sm:h-[480px] surface-card border border-cyan-500/30 rounded-2xl flex flex-col items-center justify-center p-6 text-center shadow-2xl relative overflow-hidden backdrop-blur-md">
           {/* Neon scanline accent */}
           <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-cyan-900/15 via-transparent to-transparent pointer-events-none" />
 
           <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/40 flex items-center justify-center text-amber-400 mb-3 relative">
-            <AlertTriangle className="w-6 h-6 animate-pulse" />
+            <AlertTriangle className="w-6 h-6" />
             {this.state.isAutoRecovering && (
-              <span className="absolute -top-1 -right-1 flex h-3 w-3">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-cyan-500"></span>
-              </span>
+              <span className="absolute -top-1 -right-1 inline-flex rounded-full h-3 w-3 bg-cyan-500" />
             )}
           </div>
 
-          <h3 className="text-sm font-bold text-slate-100 font-mono mb-1 tracking-wide">
+          <h3 className="text-sm font-bold text-theme-primary font-mono mb-1 tracking-wide">
             CHART ENGINE STABILIZER
           </h3>
 
-          <p className="text-xs text-slate-400 font-mono max-w-md mb-3 leading-relaxed">
+          <p className="text-xs text-theme-secondary font-mono max-w-md mb-3 leading-relaxed">
             {this.state.isAutoRecovering ? (
               <span className="text-cyan-300 font-semibold flex items-center justify-center gap-1.5">
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />

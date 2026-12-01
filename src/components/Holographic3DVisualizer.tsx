@@ -12,6 +12,7 @@ import {
   Sliders,
 } from 'lucide-react';
 import { TradingAgent, MarketRegime, TechnicalIndicators } from '../types/trading';
+import { formatMoney } from '../lib/currency';
 
 export type HologramMode = 'spatial' | 'blackbox' | 'consensus';
 
@@ -301,12 +302,7 @@ export const Holographic3DVisualizer: React.FC<Holographic3DVisualizerProps> = (
         modeContainer.add(eqRing);
 
         // Individual Agent Vectors from Active Agents
-        const agentList = agents.length > 0 ? agents : [
-          { name: 'Trend Ingestion', action: 'BUY', winRate: 68 },
-          { name: 'Mean Reversion', action: 'HOLD', winRate: 64 },
-          { name: 'Volatility Expansion', action: 'BUY', winRate: 72 },
-          { name: 'Candle Pattern Scanner', action: 'BUY', winRate: 65 },
-        ];
+        const agentList = agents;
 
         agentList.forEach((ag: any, idx: number) => {
           const action = ag.recommendedAction || ag.action || 'HOLD';
@@ -388,18 +384,25 @@ export const Holographic3DVisualizer: React.FC<Holographic3DVisualizerProps> = (
     let animId: number;
     let clock = new THREE.Clock();
 
+    const prefersReducedMotion =
+      typeof document !== 'undefined' &&
+      (document.documentElement.classList.contains('reduced-motion') ||
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
     const animate = () => {
       animId = requestAnimationFrame(animate);
       const elapsedTime = clock.getElapsedTime();
 
-      // Subtle particle float
-      particleField.rotation.y = elapsedTime * 0.02;
-      particleField.rotation.x = Math.sin(elapsedTime * 0.05) * 0.05;
+      if (!prefersReducedMotion) {
+        // Subtle particle float
+        particleField.rotation.y = elapsedTime * 0.02;
+        particleField.rotation.x = Math.sin(elapsedTime * 0.05) * 0.05;
 
-      // Auto rotation
-      if (autoRotate && !isDragging) {
-        hologramGroup.rotation.y += 0.007;
-        hologramGroup.rotation.x = Math.sin(elapsedTime * 0.4) * 0.08;
+        // Auto rotation
+        if (autoRotate && !isDragging) {
+          hologramGroup.rotation.y += 0.007;
+          hologramGroup.rotation.x = Math.sin(elapsedTime * 0.4) * 0.08;
+        }
       }
 
       // Orbital node animations in Blackbox mode
@@ -464,11 +467,11 @@ export const Holographic3DVisualizer: React.FC<Holographic3DVisualizerProps> = (
   }, [mode, autoRotate, showWireframe, hologramIntensity, height, indicators?.rsiNow, agents]);
 
   return (
-    <div className="relative w-full rounded-2xl bg-gradient-to-b from-slate-950 via-slate-900/90 to-slate-950 border border-cyan-500/30 overflow-hidden shadow-2xl backdrop-blur-xl">
+    <div className="relative w-full rounded-2xl surface-card border border-cyan-500/30 overflow-hidden shadow-2xl backdrop-blur-xl">
       {/* Top Header Bar & Mode Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 bg-slate-900/80 border-b border-cyan-500/20">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 surface-muted border-b border-cyan-500/20">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse shadow-sm shadow-cyan-400" />
+          <div className="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-sm shadow-cyan-400" />
           <span className="text-xs font-mono font-bold tracking-wider text-cyan-300 uppercase">
             3D Holographic Spatial Engine
           </span>
@@ -478,13 +481,14 @@ export const Holographic3DVisualizer: React.FC<Holographic3DVisualizerProps> = (
         </div>
 
         {/* Mode Selector Buttons */}
-        <div className="flex items-center gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-slate-800">
+        <div className="flex items-center gap-1.5 surface-card p-1 rounded-xl border border-theme">
           <button
+            type="button"
             onClick={() => handleSelectMode('spatial')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all ${
+            className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all ${
               mode === 'spatial'
                 ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/30 font-bold'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                : 'text-theme-secondary hover:text-theme-primary hover:bg-slate-900/40'
             }`}
             title="Phase-Space Attractor & Volatility Torus"
           >
@@ -493,11 +497,12 @@ export const Holographic3DVisualizer: React.FC<Holographic3DVisualizerProps> = (
             <span className="md:hidden">Spatial</span>
           </button>
           <button
+            type="button"
             onClick={() => handleSelectMode('blackbox')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all ${
+            className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all ${
               mode === 'blackbox'
                 ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/30 font-bold'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                : 'text-theme-secondary hover:text-theme-primary hover:bg-slate-900/40'
             }`}
             title="Blackbox Intelligence Hub Crystalline Core"
           >
@@ -506,11 +511,12 @@ export const Holographic3DVisualizer: React.FC<Holographic3DVisualizerProps> = (
             <span className="md:hidden">Blackbox</span>
           </button>
           <button
+            type="button"
             onClick={() => handleSelectMode('consensus')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all ${
+            className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all ${
               mode === 'consensus'
                 ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/30 font-bold'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                : 'text-theme-secondary hover:text-theme-primary hover:bg-slate-900/40'
             }`}
             title="Multi-Agent Consensus Phase Space"
           >
@@ -532,15 +538,15 @@ export const Holographic3DVisualizer: React.FC<Holographic3DVisualizerProps> = (
       <div className="absolute inset-0 pointer-events-none bg-[linear-gradient(rgba(6,182,212,0.02)_1px,transparent_1px)] bg-[size:100%_4px]" />
 
       {/* Live HUD Floating Badges */}
-      <div className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2 pointer-events-none">
-        <div className="px-2.5 py-1 rounded-xl bg-slate-950/80 border border-slate-800 text-[10px] font-mono text-slate-300 backdrop-blur-md flex items-center gap-1.5 shadow-lg">
+      <div className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2 pointer-events-none tabular-nums">
+        <div className="px-2.5 py-1 rounded-xl surface-card border border-theme text-[10px] font-mono text-theme-primary backdrop-blur-md flex items-center gap-1.5 shadow-lg">
           <span className="text-cyan-400 font-bold">ASSET:</span> {symbol}
-          <span className="text-slate-500">|</span>
-          <span className="text-emerald-400 font-bold">${currentPrice}</span>
+          <span className="text-theme-muted">|</span>
+          <span className="text-emerald-400 font-bold">{currentPrice > 0 ? formatMoney(currentPrice, 'USD') : '--'}</span>
         </div>
-        <div className="px-2.5 py-1 rounded-xl bg-slate-950/80 border border-slate-800 text-[10px] font-mono text-slate-300 backdrop-blur-md flex items-center gap-1.5 shadow-lg">
+        <div className="px-2.5 py-1 rounded-xl surface-card border border-theme text-[10px] font-mono text-theme-primary backdrop-blur-md flex items-center gap-1.5 shadow-lg">
           <span className="text-purple-400 font-bold">REGIME:</span>{' '}
-          {regime?.type || 'EQUILIBRIUM'}
+          {regime?.type || '--'}
         </div>
       </div>
 

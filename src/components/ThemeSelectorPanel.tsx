@@ -16,6 +16,7 @@ import {
 import { useTheme } from '../context/ThemeContext';
 import { ThemeMode, THEMES } from '../types/theme';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
 
 export const ThemeSelectorPanel: React.FC = () => {
   const {
@@ -155,11 +156,13 @@ export const ThemeSelectorPanel: React.FC = () => {
             return (
               <button
                 key={t.id}
+                type="button"
                 onClick={() => {
+                  triggerHaptic('light');
                   setThemeMode(t.id);
                   sound.play('click');
                 }}
-                className={`w-full flex items-center justify-between p-2.5 rounded-xl border transition-all text-left ${
+                className={`w-full min-h-[44px] flex items-center justify-between p-2.5 rounded-xl border transition-all text-left ${
                   isSelected ? 'ring-1' : 'hover:opacity-90'
                 }`}
                 style={{
@@ -176,7 +179,7 @@ export const ThemeSelectorPanel: React.FC = () => {
                       backgroundColor: isSelected ? accentColor : 'transparent',
                     }}
                   >
-                    {isSelected && <div className="w-1.5 h-1.5 rounded-full bg-slate-950" />}
+                    {isSelected && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
                   </div>
 
                   <div>

@@ -92,6 +92,8 @@ export interface InterfaceSettings {
   highContrastCharts: boolean; // default: false
   visibleCandlesCount: number; // default: 120
   animationsEnabled: boolean; // default: true
+  hapticsEnabled?: boolean; // default: true
+  reducedMotion?: boolean; // default: false
 }
 
 export interface TerminalSettings {
@@ -260,6 +262,8 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
     highContrastCharts: false,
     visibleCandlesCount: 120,
     animationsEnabled: true,
+    hapticsEnabled: true,
+    reducedMotion: false,
   },
   updatedAt: new Date().toISOString(),
 };

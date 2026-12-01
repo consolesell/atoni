@@ -30,6 +30,7 @@ import {
 } from '../lib/notesEngine';
 import { useAuth } from '../context/AuthContext';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
 import { createTradingReportDoc } from '../lib/googleDocs';
 
 interface GoogleKeepNotesModalProps {
@@ -83,6 +84,21 @@ export const GoogleKeepNotesModal: React.FC<GoogleKeepNotesModalProps> = ({
       });
     }
   }, [isOpen, user]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (noteToDelete) {
+          setNoteToDelete(null);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, noteToDelete, onClose]);
 
   if (!isOpen) return null;
 
@@ -331,26 +347,34 @@ export const GoogleKeepNotesModal: React.FC<GoogleKeepNotesModalProps> = ({
   const unpinnedNotes = filteredNotes.filter((n) => !n.isPinned);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-md animate-fade-in">
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/75 backdrop-blur-md animate-fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="google-keep-notes-modal-title"
+    >
+      <div className="surface-card border border-theme rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden text-theme-primary">
         {/* Header: Google Keep Branding & Controls */}
-        <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/70">
+        <div className="flex items-center justify-between gap-2 p-4 border-b border-theme surface-muted">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shadow-md shadow-amber-500/20">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shadow-md shadow-amber-500/20 shrink-0">
               <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
                 <path d="M9 21c0 .55.45 1 1 1h4c.55 0 1-.45 1-1v-1H9v1zm3-19C8.14 2 5 5.14 5 9c0 2.38 1.19 4.47 3 5.74V17c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-2.26c1.81-1.27 3-3.36 3-5.74 0-3.86-3.14-7-7-7zm2.85 11.1l-.85.6V16h-4v-2.3l-.85-.6A4.997 4.997 0 0 1 7 9c0-2.76 2.24-5 5-5s5 2.24 5 5c0 1.63-.8 3.16-2.15 4.1z" />
               </svg>
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-100 flex items-center gap-1.5 font-sans">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 id="google-keep-notes-modal-title" className="text-base font-bold text-theme-primary flex items-center gap-1.5 font-sans">
                   <span>Google Keep Trading Journal</span>
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono font-bold">
                     PRO
                   </span>
                 </h2>
               </div>
-              <p className="text-xs text-slate-400 font-mono">
+              <p className="text-xs text-theme-secondary font-mono">
                 Capture disciplines, checklists, and AI memos with direct Google Keep integration
               </p>
             </div>
@@ -358,8 +382,12 @@ export const GoogleKeepNotesModal: React.FC<GoogleKeepNotesModalProps> = ({
 
           <div className="flex items-center gap-2">
             <button
-              onClick={handleGenerateAINote}
-              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-xs font-mono font-bold transition-all active:scale-95 shadow-sm shadow-cyan-500/20"
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                handleGenerateAINote();
+              }}
+              className="hidden sm:flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-xs font-mono font-bold transition-all active:scale-95 shadow-sm shadow-cyan-500/20"
               title="Draft an automated AI strategy memo for the current asset"
             >
               <Sparkles className="w-3.5 h-3.5" />
@@ -370,7 +398,7 @@ export const GoogleKeepNotesModal: React.FC<GoogleKeepNotesModalProps> = ({
               href={getGoogleKeepUrl()}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-mono font-bold transition-all"
+              className="min-h-[44px] sm:min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-mono font-bold transition-all"
               title="Launch Google Keep Web"
             >
               <ExternalLink className="w-3.5 h-3.5" />
@@ -378,11 +406,15 @@ export const GoogleKeepNotesModal: React.FC<GoogleKeepNotesModalProps> = ({
             </a>
 
             <button
-              onClick={onClose}
-              className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-all"
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                onClose();
+              }}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl surface-elevated hover:opacity-90 text-theme-secondary hover:text-theme-primary transition-all"
               aria-label="Close notes modal"
             >
-              <X className="w-4 h-4" />
+              <X className="w-5 h-5" />
             </button>
           </div>
         </div>
@@ -698,35 +730,49 @@ export const GoogleKeepNotesModal: React.FC<GoogleKeepNotesModalProps> = ({
 
       {/* Confirmation Modal for Note Deletion (MANDATORY per Workspace Skill) */}
       {noteToDelete && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in">
-          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl p-5 max-w-md w-full shadow-2xl space-y-4">
+        <div
+          className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setNoteToDelete(null);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete Trading Note Confirmation"
+        >
+          <div className="surface-card border border-rose-500/40 rounded-2xl p-5 max-w-md w-full shadow-2xl space-y-4">
             <div className="flex items-center gap-3">
               <div className="p-2.5 rounded-xl bg-rose-500/20 text-rose-400 border border-rose-500/40">
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-slate-100 font-sans">Delete Trading Note?</h3>
-                <p className="text-xs text-slate-400 font-mono">This action permanently deletes the note.</p>
+                <h3 className="text-sm font-bold text-theme-primary font-sans">Delete Trading Note?</h3>
+                <p className="text-xs text-theme-secondary font-mono">This action permanently deletes the note.</p>
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs font-mono space-y-1">
-              <span className="font-bold text-slate-200 block truncate">{noteToDelete.title}</span>
-              <p className="text-slate-400 line-clamp-2">{noteToDelete.content}</p>
+            <div className="p-3 rounded-xl surface-muted border border-theme text-xs font-mono space-y-1">
+              <span className="font-bold text-theme-primary block truncate">{noteToDelete.title}</span>
+              <p className="text-theme-secondary line-clamp-2">{noteToDelete.content}</p>
             </div>
 
             <div className="flex items-center justify-end gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={() => setNoteToDelete(null)}
-                className="px-3.5 py-1.5 rounded-xl text-slate-300 hover:text-white font-mono text-xs"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setNoteToDelete(null);
+                }}
+                className="min-h-[44px] sm:min-h-[36px] px-3.5 py-1.5 rounded-xl text-theme-secondary hover:text-theme-primary font-mono text-xs"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                onClick={handleDeleteConfirmed}
-                className="px-4 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-mono text-xs font-bold transition-all shadow-md shadow-rose-500/20"
+                onClick={() => {
+                  triggerHaptic('medium');
+                  handleDeleteConfirmed();
+                }}
+                className="min-h-[44px] sm:min-h-[36px] px-4 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-mono text-xs font-bold transition-all shadow-md shadow-rose-500/20"
               >
                 Confirm Delete
               </button>
@@ -749,18 +795,19 @@ export const GoogleKeepNotesModal: React.FC<GoogleKeepNotesModalProps> = ({
         <div className="space-y-2">
           {/* Card Top: Title & Pin */}
           <div className="flex items-start justify-between gap-2">
-            <h4 className="font-bold text-xs sm:text-sm text-slate-100 font-sans leading-snug line-clamp-2">
+            <h4 className="font-bold text-xs sm:text-sm text-theme-primary font-sans leading-snug line-clamp-2">
               {note.title}
             </h4>
             <button
               type="button"
               onClick={(e) => handleTogglePin(note, e)}
-              className={`p-1 rounded-lg transition-all shrink-0 ${
+              className={`p-1.5 rounded-lg transition-all shrink-0 ${
                 note.isPinned
                   ? 'text-amber-400 bg-amber-500/20 border border-amber-500/40'
-                  : 'text-slate-500 opacity-0 group-hover:opacity-100 hover:text-slate-200'
+                  : 'text-theme-muted opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:text-theme-primary'
               }`}
               title={note.isPinned ? 'Unpin' : 'Pin'}
+              aria-label={note.isPinned ? 'Unpin note' : 'Pin note'}
             >
               <Pin className="w-3.5 h-3.5" />
             </button>
@@ -818,7 +865,7 @@ export const GoogleKeepNotesModal: React.FC<GoogleKeepNotesModalProps> = ({
           <span>{new Date(note.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
 
           {/* Quick Action Buttons */}
-          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
             {/* Color Switcher */}
             <div className="flex items-center gap-0.5">
               {(['default', 'amber', 'emerald', 'cyan'] as NoteColor[]).map((c) => (

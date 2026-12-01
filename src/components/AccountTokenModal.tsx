@@ -25,6 +25,8 @@ import {
   DEFAULT_DERIV_REDIRECT_URL,
 } from '../lib/derivWS';
 import { sound } from '../lib/soundEngine';
+import { triggerHaptic } from '../lib/haptics';
+import { formatMoney } from '../lib/currency';
 import { DerivLinkedAccount } from '../types/trading';
 
 interface AccountTokenModalProps {
@@ -113,6 +115,18 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
     window.addEventListener('message', handleAuthMessage);
     return () => window.removeEventListener('message', handleAuthMessage);
   }, [appIdInput, redirectUrlInput, onClose]);
+
+  // Escape key close
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -388,46 +402,59 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-fadeIn">
-      <div className="w-full max-w-xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-fadeIn"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="account-token-modal-title"
+    >
+      <div className="w-full max-w-xl surface-card border border-theme rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-5 sm:px-6 py-4 bg-slate-950/90 border-b border-slate-800">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-4 surface-muted border-b border-theme">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-gradient-to-br from-rose-500/20 to-red-600/20 text-rose-400 border border-rose-500/30">
+            <div className="p-2.5 rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/30">
               <LogIn className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="font-bold text-base text-slate-100 font-sans tracking-tight">
-                  Deriv Log In & Connect
+                <h3 id="account-token-modal-title" className="font-bold text-base text-theme-primary font-sans tracking-tight">
+                  Deriv Log In &amp; Connect
                 </h3>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/30 font-bold">
                   IN-APP
                 </span>
               </div>
-              <p className="text-xs text-slate-400 font-mono">
+              <p className="text-xs text-theme-secondary font-mono">
                 Log in to Deriv directly without leaving the app
               </p>
             </div>
           </div>
 
           <button
-            onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              onClose();
+            }}
+            aria-label="Close Deriv login modal"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-theme-secondary hover:text-theme-primary rounded-lg hover:bg-slate-800/60 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Live Status Header Ribbon */}
-        <div className="px-5 sm:px-6 py-2.5 bg-slate-950/60 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+        <div className="px-4 sm:px-6 py-2.5 surface-muted border-b border-theme flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
           <div className="flex items-center gap-2">
             <span
               className={`w-2 h-2 rounded-full ${
-                isCurrentlyAuthorized ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                isCurrentlyAuthorized ? 'bg-emerald-400' : 'bg-amber-400'
               }`}
             />
-            <span className="text-slate-300">
+            <span className="text-theme-secondary">
               Status:{' '}
               <strong className={isCurrentlyAuthorized ? 'text-emerald-400' : 'text-amber-400'}>
                 {isCurrentlyAuthorized
@@ -436,10 +463,10 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
               </strong>
             </span>
             {authorizedInfo?.balance !== undefined && (
-              <span className="text-slate-400">
+              <span className="text-theme-secondary tabular-nums">
                 • Balance:{' '}
-                <strong className="text-white">
-                  ${Number(authorizedInfo.balance).toFixed(2)} {authorizedInfo.currency}
+                <strong className="text-theme-primary">
+                  {formatMoney(Number(authorizedInfo.balance), authorizedInfo.currency)} {authorizedInfo.currency}
                 </strong>
               </span>
             )}
@@ -448,8 +475,11 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
           {isCurrentlyAuthorized && (
             <button
               type="button"
-              onClick={handleDisconnect}
-              className="text-[11px] text-rose-400 hover:text-rose-300 flex items-center gap-1 underline"
+              onClick={() => {
+                triggerHaptic('medium');
+                handleDisconnect();
+              }}
+              className="min-h-[36px] px-2 text-[11px] text-rose-400 hover:text-rose-300 flex items-center gap-1 underline"
             >
               <LogOut className="w-3 h-3" /> Disconnect
             </button>
@@ -457,13 +487,17 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center px-4 pt-3 bg-slate-900 border-b border-slate-800 text-xs font-mono">
+        <div className="flex items-center px-4 pt-2 surface-card border-b border-theme text-xs font-mono">
           <button
-            onClick={() => setActiveTab('oauth')}
-            className={`flex-1 py-2.5 px-3 text-center border-b-2 font-bold transition-all flex items-center justify-center gap-1.5 ${
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setActiveTab('oauth');
+            }}
+            className={`flex-1 min-h-[44px] py-2.5 px-3 text-center border-b-2 font-bold transition-all flex items-center justify-center gap-1.5 ${
               activeTab === 'oauth'
                 ? 'border-cyan-400 text-cyan-300 bg-cyan-500/5'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                : 'border-transparent text-theme-secondary hover:text-theme-primary'
             }`}
           >
             <Globe className="w-3.5 h-3.5" />
@@ -471,11 +505,15 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
           </button>
 
           <button
-            onClick={() => setActiveTab('token')}
-            className={`flex-1 py-2.5 px-3 text-center border-b-2 font-bold transition-all flex items-center justify-center gap-1.5 ${
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setActiveTab('token');
+            }}
+            className={`flex-1 min-h-[44px] py-2.5 px-3 text-center border-b-2 font-bold transition-all flex items-center justify-center gap-1.5 ${
               activeTab === 'token'
                 ? 'border-cyan-400 text-cyan-300 bg-cyan-500/5'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                : 'border-transparent text-theme-secondary hover:text-theme-primary'
             }`}
           >
             <Key className="w-3.5 h-3.5" />
@@ -484,11 +522,15 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
 
           {linkedAccounts.length > 0 && (
             <button
-              onClick={() => setActiveTab('accounts')}
-              className={`flex-1 py-2.5 px-3 text-center border-b-2 font-bold transition-all flex items-center justify-center gap-1.5 ${
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setActiveTab('accounts');
+              }}
+              className={`flex-1 min-h-[44px] py-2.5 px-3 text-center border-b-2 font-bold transition-all flex items-center justify-center gap-1.5 ${
                 activeTab === 'accounts'
                   ? 'border-cyan-400 text-cyan-300 bg-cyan-500/5'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
+                  : 'border-transparent text-theme-secondary hover:text-theme-primary'
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
@@ -742,9 +784,9 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
                               {acc.isVirtual ? 'DEMO' : 'REAL'}
                             </span>
                           </div>
-                          <span className="text-[10px] text-slate-400">
+                          <span className="text-[10px] text-theme-secondary tabular-nums">
                             Currency: {acc.currency}
-                            {acc.balance !== undefined ? ` • $${acc.balance.toFixed(2)}` : ''}
+                            {acc.balance !== undefined ? ` • ${formatMoney(acc.balance, acc.currency)}` : ''}
                           </span>
                         </div>
                       </div>
@@ -754,7 +796,7 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleResetDemoBalance(acc)}
-                            className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded-lg text-[10px] font-bold"
+                            className="min-h-[36px] px-2.5 py-1 surface-elevated hover:opacity-90 text-amber-300 border border-theme rounded-lg text-[10px] font-bold"
                             title="Reset Demo Balance"
                           >
                             Reset
@@ -767,8 +809,11 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => handleSwitchLinkedAccount(acc)}
-                            className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-[11px] font-bold transition-all"
+                            onClick={() => {
+                              triggerHaptic('medium');
+                              handleSwitchLinkedAccount(acc);
+                            }}
+                            className="min-h-[36px] px-3 py-1 surface-elevated hover:opacity-90 text-theme-primary border border-theme rounded-lg text-[11px] font-bold transition-all"
                           >
                             Switch
                           </button>
@@ -783,17 +828,20 @@ export const AccountTokenModal: React.FC<AccountTokenModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="flex items-center justify-between px-5 sm:px-6 py-3 bg-slate-950/90 border-t border-slate-800 text-xs font-mono">
-          <div className="text-slate-400 text-[11px]">
-            Execution: <span className={!isCurrentlyAuthorized ? 'text-slate-400 font-bold' : isLiveMode ? 'text-rose-400 font-bold' : 'text-emerald-400 font-bold'}>
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3 surface-muted border-t border-theme text-xs font-mono">
+          <div className="text-theme-secondary text-[11px]">
+            Execution: <span className={!isCurrentlyAuthorized ? 'text-theme-muted font-bold' : isLiveMode ? 'text-rose-400 font-bold' : 'text-emerald-400 font-bold'}>
               {!isCurrentlyAuthorized ? 'NOT CONNECTED' : isLiveMode ? 'REAL MONEY' : 'DEMO ACCOUNT'}
             </span>
           </div>
 
           <button
             type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors font-bold"
+            onClick={() => {
+              triggerHaptic('light');
+              onClose();
+            }}
+            className="min-h-[44px] sm:min-h-[36px] px-4 py-1.5 text-theme-primary surface-elevated hover:opacity-90 border border-theme rounded-lg transition-colors font-bold"
           >
             Close
           </button>
