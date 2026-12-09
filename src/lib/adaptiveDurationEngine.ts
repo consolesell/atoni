@@ -18,15 +18,22 @@ import { EnhancedTradeDuration, TradeDurationUnit } from '../types/sniper';
 import { getSymbolDetails } from './derivSymbols';
 import { strategyEvolutionManager } from './strategyEvolutionManager';
 
+export const STRICT_MIN_DURATION_MINUTES = 45;
+export const STRICT_MAX_DURATION_MINUTES = 59;
+export const STRICT_MIN_DURATION_SECONDS = STRICT_MIN_DURATION_MINUTES * 60; // 2700
+export const STRICT_MAX_DURATION_SECONDS = STRICT_MAX_DURATION_MINUTES * 60; // 3540
+export const STRICT_DEFAULT_DURATION_MINUTES = 45;
+export const STRICT_DURATION_UNIT: DurationUnit = 'minutes';
+
 export const DEFAULT_DURATION_GOVERNANCE: DurationGovernancePolicy = {
   mode: 'ADAPTIVE_AUTO',
-  globalMinSeconds: 15,
-  globalMaxSeconds: 86400,
-  globalMinTicks: 1,
-  globalMaxTicks: 10,
-  allowedUnits: ['ticks', 'seconds', 'minutes', 'hours', 'days'],
+  globalMinSeconds: STRICT_MIN_DURATION_SECONDS,
+  globalMaxSeconds: STRICT_MAX_DURATION_SECONDS,
+  globalMinTicks: 0,
+  globalMaxTicks: 0,
+  allowedUnits: ['minutes'],
   confidenceThreshold: 50,
-  fallbackBehavior: 'SAFE_BASELINE',
+  fallbackBehavior: 'HOLD',
   recalibrationPolicy: {
     minSampleCount: 8,
     outOfSampleRatio: 0.3,
@@ -37,31 +44,13 @@ export const DEFAULT_DURATION_GOVERNANCE: DurationGovernancePolicy = {
 };
 
 export const PRESET_DURATIONS: EnhancedTradeDuration[] = [
-  // Ticks
-  { value: 1, unit: 'ticks', seconds: 1, label: '1 Tick', category: 'ultra_fast', rationale: 'Micro tick impulse' },
-  { value: 2, unit: 'ticks', seconds: 2, label: '2 Ticks', category: 'ultra_fast', rationale: 'Sub-second velocity snap' },
-  { value: 3, unit: 'ticks', seconds: 3, label: '3 Ticks', category: 'ultra_fast', rationale: 'Micro-breakout confirmation' },
-  { value: 5, unit: 'ticks', seconds: 5, label: '5 Ticks', category: 'scalp', rationale: 'Institutional 5-tick sniper scalp' },
-  { value: 10, unit: 'ticks', seconds: 10, label: '10 Ticks', category: 'scalp', rationale: 'Extended tick wave resolution' },
-
-  // Seconds
-  { value: 15, unit: 'seconds', seconds: 15, label: '15s', category: 'scalp', rationale: 'Fast volatility impulse capture' },
-  { value: 30, unit: 'seconds', seconds: 30, label: '30s', category: 'scalp', rationale: 'Half-minute order block reaction' },
-  { value: 45, unit: 'seconds', seconds: 45, label: '45s', category: 'scalp', rationale: 'Three-candle impulse resolution' },
-  { value: 60, unit: 'seconds', seconds: 60, label: '60s', category: 'standard', rationale: '1-minute structural horizon' },
-
-  // Minutes
-  { value: 2, unit: 'minutes', seconds: 120, label: '2m', category: 'standard', rationale: 'Short trend expansion wave' },
-  { value: 5, unit: 'minutes', seconds: 300, label: '5m', category: 'standard', rationale: 'Equilibrium swing transition' },
-  { value: 15, unit: 'minutes', seconds: 900, label: '15m', category: 'swing', rationale: 'Macro trend continuation' },
-  { value: 30, unit: 'minutes', seconds: 1800, label: '30m', category: 'swing', rationale: 'Extended directional drift' },
-  { value: 60, unit: 'minutes', seconds: 3600, label: '60m', category: 'swing', rationale: 'Hourly momentum cycle' },
-
-  // Hours & Days
-  { value: 1, unit: 'hours', seconds: 3600, label: '1h', category: 'swing', rationale: '1-hour structural session horizon' },
-  { value: 2, unit: 'hours', seconds: 7200, label: '2h', category: 'swing', rationale: '2-hour directional session swing' },
-  { value: 4, unit: 'hours', seconds: 14400, label: '4h', category: 'swing', rationale: '4-hour macro trend leg' },
-  { value: 1, unit: 'days', seconds: 86400, label: '1d', category: 'swing', rationale: 'Daily positional cycle' },
+  { value: 45, unit: 'minutes', seconds: 45 * 60, label: '45m', category: 'swing', rationale: 'Minimum 45-minute institutional horizon' },
+  { value: 48, unit: 'minutes', seconds: 48 * 60, label: '48m', category: 'swing', rationale: 'Volatility-adjusted 48-minute structural leg' },
+  { value: 50, unit: 'minutes', seconds: 50 * 60, label: '50m', category: 'swing', rationale: 'Balanced 50-minute trend continuation cycle' },
+  { value: 52, unit: 'minutes', seconds: 52 * 60, label: '52m', category: 'swing', rationale: 'Mid-envelope 52-minute equilibrium horizon' },
+  { value: 55, unit: 'minutes', seconds: 55 * 60, label: '55m', category: 'swing', rationale: 'Extended 55-minute directional follow-through' },
+  { value: 58, unit: 'minutes', seconds: 58 * 60, label: '58m', category: 'swing', rationale: 'High-conviction 58-minute trend drift' },
+  { value: 59, unit: 'minutes', seconds: 59 * 60, label: '59m', category: 'swing', rationale: 'Maximum 59-minute structural cycle' },
 ];
 
 export const VALID_DURATION_UNITS: readonly DurationUnit[] = [
@@ -302,7 +291,7 @@ export class AdaptiveContractDurationEngine {
     governance?: DurationGovernancePolicy | null,
     strategyId?: string,
     now = Date.now()
-  ): BrokerContractDurationBounds & { effectiveBounds: DurationBounds } {
+  ): BrokerContractDurationBounds & { effectiveBounds: DurationBounds; hasPermittedStrictMinute: boolean; minMinute: number; maxMinute: number } {
     const cached = this.getCachedMetadata(symbol, contractType, now);
     const symDetails = getSymbolDetails(symbol);
     const isForex = symDetails.market === 'forex' || /^frx/i.test(symbol);
@@ -326,33 +315,25 @@ export class AdaptiveContractDurationEngine {
     const symGov = gov.perSymbolBounds?.[symbol] || {};
     const stratGov = (strategyId && gov.perStrategyBounds?.[strategyId]) || {};
 
+    // Strict 45-59m governance envelope cannot be widened below 45m or above 59m
     const minSeconds = Math.max(
-      base.minTimeSeconds ?? 15,
-      gov.globalMinSeconds ?? 15,
+      STRICT_MIN_DURATION_SECONDS,
+      base.minTimeSeconds ?? STRICT_MIN_DURATION_SECONDS,
+      gov.globalMinSeconds ?? STRICT_MIN_DURATION_SECONDS,
       symGov.minSeconds ?? 0,
       stratGov.minSeconds ?? 0
     );
     const maxSeconds = Math.min(
-      base.maxTimeSeconds ?? 365 * 86400,
-      gov.globalMaxSeconds ?? 86400,
+      STRICT_MAX_DURATION_SECONDS,
+      base.maxTimeSeconds ?? STRICT_MAX_DURATION_SECONDS,
+      gov.globalMaxSeconds ?? STRICT_MAX_DURATION_SECONDS,
       symGov.maxSeconds ?? Infinity,
       stratGov.maxSeconds ?? Infinity
-    );
-    const minTicks = Math.max(
-      base.minTickDuration ?? 1,
-      gov.globalMinTicks ?? 1,
-      symGov.minTicks ?? 1,
-      stratGov.minTicks ?? 1
-    );
-    const maxTicks = Math.min(
-      base.maxTickDuration ?? 10,
-      gov.globalMaxTicks ?? 10,
-      symGov.maxTicks ?? Infinity,
-      stratGov.maxTicks ?? Infinity
     );
 
     const allowedSets = [
       base.supportedUnits,
+      ['minutes'] as DurationUnit[],
       gov.allowedUnits,
       symGov.allowedUnits,
       stratGov.allowedUnits,
@@ -362,22 +343,67 @@ export class AdaptiveContractDurationEngine {
       allowedSets.every((set) => set.includes(u))
     );
 
+    const minMinute = Math.ceil(minSeconds / 60);
+    const maxMinute = Math.floor(maxSeconds / 60);
+    const hasPermittedStrictMinute =
+      intersectedUnits.includes('minutes') &&
+      minMinute <= maxMinute &&
+      maxMinute >= STRICT_MIN_DURATION_MINUTES &&
+      minMinute <= STRICT_MAX_DURATION_MINUTES;
+
     return {
       ...base,
-      supportedUnits: intersectedUnits.length > 0 ? intersectedUnits : base.supportedUnits,
+      supportedUnits: intersectedUnits,
+      hasPermittedStrictMinute,
+      minMinute,
+      maxMinute,
       effectiveBounds: {
         minSeconds,
-        maxSeconds: Math.max(minSeconds, maxSeconds),
-        minTicks,
-        maxTicks: Math.max(minTicks, maxTicks),
+        maxSeconds,
+        minTicks: 0,
+        maxTicks: 0,
         allowedUnits: intersectedUnits,
       },
     };
   }
 
   /**
-   * Normalizes and validates a duration + explicit unit against Deriv contract metadata
-   * and governance bounds. NEVER silently mutates without recording original -> adjusted + reason.
+   * Checks whether a symbol + contract type supports at least one whole-minute duration inside 45..59m.
+   */
+  public checkStrictDurationSupport(
+    symbol: string,
+    contractType: 'CALL' | 'PUT' = 'CALL',
+    governance?: DurationGovernancePolicy | null,
+    strategyId?: string,
+    now = Date.now()
+  ): { supported: boolean; minMinute: number; maxMinute: number; reason?: string } {
+    const bounds = this.getSymbolDurationBounds(symbol, contractType, governance, strategyId, now);
+    if (!bounds.supportedUnits.includes('minutes')) {
+      return {
+        supported: false,
+        minMinute: STRICT_MIN_DURATION_MINUTES,
+        maxMinute: STRICT_MAX_DURATION_MINUTES,
+        reason: `${symbol} (${contractType}) does not support minute-denominated contracts under broker/governance rules.`,
+      };
+    }
+    if (!bounds.hasPermittedStrictMinute) {
+      return {
+        supported: false,
+        minMinute: bounds.minMinute,
+        maxMinute: bounds.maxMinute,
+        reason: `${symbol} (${contractType}) broker duration bounds [${bounds.effectiveBounds.minSeconds}s..${bounds.effectiveBounds.maxSeconds}s] cannot satisfy strict ${STRICT_MIN_DURATION_MINUTES}–${STRICT_MAX_DURATION_MINUTES} minute policy.`,
+      };
+    }
+    return {
+      supported: true,
+      minMinute: Math.max(STRICT_MIN_DURATION_MINUTES, bounds.minMinute),
+      maxMinute: Math.min(STRICT_MAX_DURATION_MINUTES, bounds.maxMinute),
+    };
+  }
+
+  /**
+   * Validates a duration + explicit unit strictly against the 45-59 whole-minute policy
+   * and Deriv contract metadata. NEVER silently rounds, clamps, or converts units.
    */
   public normalizeToLegalDuration(params: {
     symbol: string;
@@ -388,7 +414,6 @@ export class AdaptiveContractDurationEngine {
     governance?: DurationGovernancePolicy | null;
     allowAdjustment?: boolean;
   }): NormalizedLegalDurationResult {
-    const allowAdjustment = params.allowAdjustment ?? true;
     const origVal = Number(params.requestedDuration);
     const origUnit = params.requestedUnit;
 
@@ -401,11 +426,24 @@ export class AdaptiveContractDurationEngine {
         originalDuration: origVal,
         originalUnit: 'minutes',
         exactLegalString: 'INVALID',
-        rejectionReason: `Invalid duration unit "${String(origUnit)}". Explicit ticks|seconds|minutes|hours|days unit required.`,
+        rejectionReason: `Invalid duration unit "${String(origUnit)}". Strict policy requires explicit "minutes" unit.`,
       };
     }
 
-    if (!Number.isFinite(origVal) || origVal <= 0) {
+    if (origUnit !== 'minutes') {
+      return {
+        valid: false,
+        adjusted: false,
+        duration: origVal,
+        unit: origUnit,
+        originalDuration: origVal,
+        originalUnit: origUnit,
+        exactLegalString: formatDurationLabel(origVal, origUnit),
+        rejectionReason: `Duration unit "${origUnit}" is forbidden. Strict policy requires whole minutes (45–59 minutes) with unit "minutes" ("m") — no silent conversion allowed.`,
+      };
+    }
+
+    if (!Number.isFinite(origVal) || !Number.isInteger(origVal)) {
       return {
         valid: false,
         adjusted: false,
@@ -414,164 +452,58 @@ export class AdaptiveContractDurationEngine {
         originalDuration: origVal,
         originalUnit: origUnit,
         exactLegalString: 'INVALID',
-        rejectionReason: `Invalid duration value "${origVal}". Duration must be a positive number.`,
+        rejectionReason: `Duration value "${params.requestedDuration}" must be a whole integer between ${STRICT_MIN_DURATION_MINUTES} and ${STRICT_MAX_DURATION_MINUTES} minutes (no silent rounding).`,
       };
     }
 
-    const bounds = this.getSymbolDurationBounds(
+    if (origVal < STRICT_MIN_DURATION_MINUTES || origVal > STRICT_MAX_DURATION_MINUTES) {
+      return {
+        valid: false,
+        adjusted: false,
+        duration: origVal,
+        unit: origUnit,
+        originalDuration: origVal,
+        originalUnit: origUnit,
+        exactLegalString: formatDurationLabel(origVal, origUnit),
+        rejectionReason: `Duration ${origVal} minutes (${origVal * 60}s) rejected: permitted range is strictly ${STRICT_MIN_DURATION_MINUTES}–${STRICT_MAX_DURATION_MINUTES} minutes (${STRICT_MIN_DURATION_SECONDS}–${STRICT_MAX_DURATION_SECONDS}s) with no clamping or fallback.`,
+      };
+    }
+
+    const support = this.checkStrictDurationSupport(
       params.symbol,
       params.contractType || 'CALL',
       params.governance,
       params.strategyId
     );
-    const eff = bounds.effectiveBounds;
-    const allowedUnits = eff.allowedUnits && eff.allowedUnits.length > 0
-      ? eff.allowedUnits
-      : bounds.supportedUnits;
-
-    let finalVal = Math.round(origVal);
-    let finalUnit: DurationUnit = origUnit;
-    const reasons: string[] = [];
-
-    if (finalVal !== origVal) {
-      reasons.push(`Rounded fractional duration ${origVal} ${origUnit} to integer ${finalVal} ${origUnit}`);
+    if (!support.supported || origVal < support.minMinute || origVal > support.maxMinute) {
+      return {
+        valid: false,
+        adjusted: false,
+        duration: origVal,
+        unit: origUnit,
+        originalDuration: origVal,
+        originalUnit: origUnit,
+        exactLegalString: formatDurationLabel(origVal, origUnit),
+        rejectionReason:
+          support.reason ||
+          `Duration ${origVal} minutes is unsupported by ${params.symbol} broker bounds [${support.minMinute}..${support.maxMinute} minutes].`,
+      };
     }
 
-    // If requested unit is unsupported by symbol/broker metadata
-    if (!allowedUnits.includes(finalUnit)) {
-      if (!allowAdjustment) {
-        return {
-          valid: false,
-          adjusted: false,
-          duration: origVal,
-          unit: origUnit,
-          originalDuration: origVal,
-          originalUnit: origUnit,
-          exactLegalString: formatDurationLabel(origVal, origUnit),
-          rejectionReason: `Duration unit "${origUnit}" is not permitted for ${params.symbol} (allowed: ${allowedUnits.join(', ')}).`,
-        };
-      }
-      if (finalUnit === 'ticks') {
-        const minSec = eff.minSeconds ?? 60;
-        finalUnit = allowedUnits.includes('seconds') && minSec < 60 ? 'seconds' : 'minutes';
-        finalVal = finalUnit === 'seconds' ? minSec : Math.max(1, Math.ceil(minSec / 60));
-        reasons.push(
-          `${params.symbol} does not permit tick contracts here; converted ${origVal} ticks → ${finalVal} ${finalUnit}`
-        );
-      } else {
-        const targetSec = durationToSeconds(finalVal, finalUnit);
-        if (allowedUnits.includes('minutes')) {
-          finalUnit = 'minutes';
-          finalVal = Math.max(1, Math.round(targetSec / 60));
-        } else if (allowedUnits.includes('hours')) {
-          finalUnit = 'hours';
-          finalVal = Math.max(1, Math.round(targetSec / 3600));
-        } else {
-          finalUnit = allowedUnits[0];
-          finalVal = Math.max(1, Math.round(targetSec));
-        }
-        reasons.push(
-          `Unit "${origUnit}" unsupported for ${params.symbol}; mapped to ${finalVal} ${finalUnit}`
-        );
-      }
-    }
-
-    if (finalUnit === 'ticks') {
-      const minTicks = Math.max(1, eff.minTicks ?? 1);
-      const maxTicks = Math.max(minTicks, eff.maxTicks ?? 10);
-      if (finalVal < minTicks || finalVal > maxTicks) {
-        if (!allowAdjustment) {
-          return {
-            valid: false,
-            adjusted: false,
-            duration: origVal,
-            unit: origUnit,
-            originalDuration: origVal,
-            originalUnit: origUnit,
-            exactLegalString: formatDurationLabel(origVal, origUnit),
-            rejectionReason: `Tick duration ${finalVal}t outside permitted range [${minTicks}t..${maxTicks}t] for ${params.symbol}.`,
-          };
-        }
-        const clamped = Math.max(minTicks, Math.min(maxTicks, finalVal));
-        reasons.push(
-          `Clamped tick duration ${finalVal}t → ${clamped}t (${bounds.source} range [${minTicks}..${maxTicks}])`
-        );
-        finalVal = clamped;
-      }
-    } else {
-      // Time-based bounds
-      const minSec = Math.max(15, eff.minSeconds ?? 15);
-      const maxSec = Math.max(minSec, eff.maxSeconds ?? 86400);
-      const requestedSec = durationToSeconds(finalVal, finalUnit);
-
-      if (requestedSec < minSec || requestedSec > maxSec) {
-        if (!allowAdjustment) {
-          return {
-            valid: false,
-            adjusted: false,
-            duration: origVal,
-            unit: origUnit,
-            originalDuration: origVal,
-            originalUnit: origUnit,
-            exactLegalString: formatDurationLabel(origVal, origUnit),
-            rejectionReason: `Duration ${formatDurationLabel(finalVal, finalUnit)} (${requestedSec}s) outside permitted bounds [${minSec}s..${maxSec}s] for ${params.symbol}.`,
-          };
-        }
-
-        const clampedSec = Math.max(minSec, Math.min(maxSec, requestedSec));
-        if (clampedSec < 60) {
-          finalUnit = allowedUnits.includes('seconds') ? 'seconds' : 'minutes';
-          finalVal = finalUnit === 'seconds' ? Math.max(15, Math.round(clampedSec)) : Math.max(1, Math.ceil(clampedSec / 60));
-        } else if (finalUnit === 'seconds' && clampedSec <= 3600) {
-          finalVal = Math.round(clampedSec);
-        } else if (finalUnit === 'minutes' || clampedSec < 3600) {
-          finalUnit = allowedUnits.includes('minutes') ? 'minutes' : finalUnit;
-          finalVal = Math.max(1, Math.round(clampedSec / 60));
-        } else if (finalUnit === 'hours' || clampedSec < 86400) {
-          finalUnit = allowedUnits.includes('hours') ? 'hours' : 'minutes';
-          finalVal = finalUnit === 'hours' ? Math.max(1, Math.round(clampedSec / 3600)) : Math.round(clampedSec / 60);
-        } else {
-          finalUnit = allowedUnits.includes('days') ? 'days' : 'hours';
-          finalVal = finalUnit === 'days' ? Math.max(1, Math.round(clampedSec / 86400)) : Math.round(clampedSec / 3600);
-        }
-
-        reasons.push(
-          `Adjusted ${formatDurationLabel(origVal, origUnit)} (${requestedSec}s) → ${formatDurationLabel(finalVal, finalUnit)} (${durationToSeconds(finalVal, finalUnit)}s) to comply with ${params.symbol} bounds [${minSec}s..${maxSec}s]`
-        );
-      } else if (finalUnit === 'seconds' && finalVal < 15) {
-        if (!allowAdjustment) {
-          return {
-            valid: false,
-            adjusted: false,
-            duration: origVal,
-            unit: origUnit,
-            originalDuration: origVal,
-            originalUnit: origUnit,
-            exactLegalString: formatDurationLabel(origVal, origUnit),
-            rejectionReason: `Deriv options require minimum 15s for seconds duration.`,
-          };
-        }
-        reasons.push(`Raised minimum second duration ${finalVal}s → 15s`);
-        finalVal = 15;
-      }
-    }
-
-    const adjusted = finalVal !== origVal || finalUnit !== origUnit;
     return {
       valid: true,
-      adjusted,
-      duration: finalVal,
-      unit: finalUnit,
+      adjusted: false,
+      duration: origVal,
+      unit: 'minutes',
       originalDuration: origVal,
-      originalUnit: origUnit,
-      exactLegalString: `${finalVal} ${finalUnit}`,
-      adjustmentReason: adjusted ? reasons.join('; ') : undefined,
+      originalUnit: 'minutes',
+      exactLegalString: `${origVal} minutes`,
     };
   }
 
   /**
-   * Validates structured DurationRecommendation strictly.
-   * NEVER treats a unitless number as minutes; rejects expired/stale/mismatched recs.
+   * Validates structured DurationRecommendation strictly against 45-59 whole minutes.
+   * NEVER treats a unitless number as minutes; rejects expired/stale/mismatched/out-of-range recs.
    */
   public validateStructuredRecommendation(
     raw: any,
@@ -589,21 +521,26 @@ export class AdaptiveContractDurationEngine {
       };
     }
 
-    const value = Number(raw.value);
-    if (!Number.isFinite(value) || value <= 0) {
+    const rawUnit = typeof raw.unit === 'string' ? raw.unit.trim().toLowerCase() : '';
+    if (rawUnit !== 'minutes') {
       return {
         valid: false,
         recommendation: null,
-        reason: `Invalid duration recommendation value "${raw.value}".`,
+        reason: `Invalid duration recommendation unit "${String(raw.unit)}". Must explicitly equal "minutes" (no shorthand or unitless inference).`,
       };
     }
 
-    const unit = normalizeDurationUnit(raw.unit);
-    if (!unit) {
+    const value = Number(raw.value);
+    if (
+      !Number.isFinite(value) ||
+      !Number.isInteger(value) ||
+      value < STRICT_MIN_DURATION_MINUTES ||
+      value > STRICT_MAX_DURATION_MINUTES
+    ) {
       return {
         valid: false,
         recommendation: null,
-        reason: `Missing or invalid explicit duration unit "${String(raw.unit)}". Bare numbers are never interpreted as minutes.`,
+        reason: `Duration recommendation value "${raw.value}" rejected: must be a whole integer in [${STRICT_MIN_DURATION_MINUTES}..${STRICT_MAX_DURATION_MINUTES}] minutes.`,
       };
     }
 
@@ -644,7 +581,7 @@ export class AdaptiveContractDurationEngine {
 
     const rec: DurationRecommendation = {
       value,
-      unit,
+      unit: 'minutes',
       confidence: normalizedConfidence,
       strategyId: String(raw.strategyId || 'ai_advisor'),
       strategyVersion: String(raw.strategyVersion || 'v4.1.0-baseline'),
@@ -652,9 +589,9 @@ export class AdaptiveContractDurationEngine {
       marketRegime: String(raw.marketRegime || 'NEUTRAL'),
       signalTimestamp,
       timeframeContext: String(raw.timeframeContext || 'unspecified'),
-      expectedHoldingWindow: String(raw.expectedHoldingWindow || formatDurationLabel(value, unit)),
+      expectedHoldingWindow: String(raw.expectedHoldingWindow || formatDurationLabel(value, 'minutes')),
       validUntil,
-      rationale: String(raw.rationale || 'Structured duration advisory'),
+      rationale: String(raw.rationale || 'Structured 45-59m duration advisory'),
       source: (raw.source || sourceFallback) as DurationRecommendationSource,
     };
 
@@ -752,8 +689,9 @@ export class AdaptiveContractDurationEngine {
   }
 
   /**
-   * Computes market-aware adaptive duration using all 10 domain factors cleanly,
-   * decoupled from chart timeframe granularity.
+   * Computes market-aware adaptive duration strictly within 45–59 whole minutes,
+   * decoupled from chart timeframe granularity. Returns HOLD if the symbol/contract
+   * does not support a whole-minute duration inside 45..59m.
    */
   public computeMarketAwareDuration(input: AdaptiveDurationInput): ACDEResult {
     const now = input.now ?? Date.now();
@@ -771,24 +709,51 @@ export class AdaptiveContractDurationEngine {
       input.indicators
     );
 
-    // 2. Regime & data quality gate (Factor 1)
-    if (input.regime.type === 'INSUFFICIENT_DATA' || (input.candles && input.candles.length < 5)) {
-      const baseline = this.normalizeToLegalDuration({
-        symbol: input.symbol,
-        requestedDuration: 5,
-        requestedUnit: 'minutes',
-        contractType: input.contractType,
-        strategyId,
-        governance,
-      });
+    // 2. Verify broker & governance support within strict 45-59m window BEFORE choosing
+    const support = this.checkStrictDurationSupport(
+      input.symbol,
+      input.contractType || 'CALL',
+      governance,
+      strategyId,
+      now
+    );
+
+    if (!support.supported) {
       return {
         action: 'HOLD',
-        duration: baseline.duration,
-        unit: baseline.unit,
-        originalDuration: baseline.duration,
-        originalUnit: baseline.unit,
+        duration: STRICT_DEFAULT_DURATION_MINUTES,
+        unit: 'minutes',
+        originalDuration: STRICT_DEFAULT_DURATION_MINUTES,
+        originalUnit: 'minutes',
         wasAdjusted: false,
-        holdReason: 'Insufficient market candles for reliable duration estimation (HOLD).',
+        holdReason:
+          support.reason ||
+          `${input.symbol} does not support any contract within strict 45–59 minutes (HOLD).`,
+        recommendation: null,
+        volatilityProfile: volProfile,
+        calibration: {
+          uncalibrated: true,
+          sampleCount: 0,
+          reason: 'Symbol/contract unsupported in strict 45–59m window.',
+        },
+        chartTimeframeSeconds: input.chartTimeframeSeconds,
+        evaluatedAt: now,
+      };
+    }
+
+    const minAllowedMin = support.minMinute;
+    const maxAllowedMin = support.maxMinute;
+
+    // 3. Regime & data quality gate (Factor 1)
+    if (input.regime.type === 'INSUFFICIENT_DATA' || (input.candles && input.candles.length < 5)) {
+      return {
+        action: 'HOLD',
+        duration: minAllowedMin,
+        unit: 'minutes',
+        originalDuration: minAllowedMin,
+        originalUnit: 'minutes',
+        wasAdjusted: false,
+        holdReason: 'Insufficient market candles for reliable 45–59m duration estimation (HOLD).',
         recommendation: null,
         volatilityProfile: volProfile,
         calibration: {
@@ -801,23 +766,15 @@ export class AdaptiveContractDurationEngine {
       };
     }
 
-    // 3. Confidence gate (allows returning HOLD when not sufficiently justified)
+    // 4. Confidence gate
     const minConfPct = governance.confidenceThreshold ?? 50;
-    if (confPct < minConfPct && governance.fallbackBehavior === 'HOLD') {
-      const baseline = this.normalizeToLegalDuration({
-        symbol: input.symbol,
-        requestedDuration: 5,
-        requestedUnit: 'minutes',
-        contractType: input.contractType,
-        strategyId,
-        governance,
-      });
+    if (confPct < minConfPct) {
       return {
         action: 'HOLD',
-        duration: baseline.duration,
-        unit: baseline.unit,
-        originalDuration: baseline.duration,
-        originalUnit: baseline.unit,
+        duration: minAllowedMin,
+        unit: 'minutes',
+        originalDuration: minAllowedMin,
+        originalUnit: 'minutes',
         wasAdjusted: false,
         holdReason: `Signal confidence (${confPct.toFixed(0)}%) below ACDE confidence floor (${minConfPct}%).`,
         recommendation: null,
@@ -832,7 +789,7 @@ export class AdaptiveContractDurationEngine {
       };
     }
 
-    // 4. Historical duration calibration check (Factor 8)
+    // 5. Historical duration calibration check (Factor 8)
     const calibrationEval = strategyEvolutionManager.evaluateDurationHorizons({
       symbol: input.symbol,
       strategyVersion,
@@ -841,7 +798,7 @@ export class AdaptiveContractDurationEngine {
       outOfSampleRatio: governance.recalibrationPolicy?.outOfSampleRatio ?? 0.3,
     });
 
-    // 5. Compute Factors 4, 5, 6, 7, 9, 10
+    // 6. Compute Factors 1–10 strictly inside [45..59] minutes
     const ind = input.indicators || {};
     const mtf = ind.mtfAnalysis;
     const micro = ind.microAnalysis;
@@ -852,108 +809,108 @@ export class AdaptiveContractDurationEngine {
       (input.candles.length > 0 ? input.candles[input.candles.length - 1].close : 0);
 
     const factors: string[] = [];
-    // Baseline structural holding horizon: 180s (3 minutes), strictly independent of chart granularity!
-    let targetSeconds = 180;
+    // Structural midpoint inside strict 45-59m window (chart granularity stays completely independent)
+    let targetMinutes = 52;
 
     // Volatility & acceleration scaling using symbol's own ATR baseline
     if (volProfile.relativeAtrRatio >= 1.65 || volProfile.volatilityAcceleration >= 1.45) {
-      targetSeconds *= 0.45;
+      targetMinutes -= 4.5;
       factors.push(
-        `Relative ATR ${volProfile.relativeAtrRatio.toFixed(2)}x (accel ${volProfile.volatilityAcceleration.toFixed(2)}x) → compressed rapid horizon`
+        `Elevated relative ATR ${volProfile.relativeAtrRatio.toFixed(2)}x (accel ${volProfile.volatilityAcceleration.toFixed(2)}x) → tighter 45–49m window`
       );
     } else if (volProfile.relativeAtrRatio <= 0.72) {
-      targetSeconds *= 1.55;
-      factors.push(`Quiet symbol volatility (${volProfile.relativeAtrRatio.toFixed(2)}x median ATR) → extended drift window`);
+      targetMinutes += 4.0;
+      factors.push(
+        `Quiet symbol volatility (${volProfile.relativeAtrRatio.toFixed(2)}x median ATR) → extended 55–59m drift window`
+      );
     }
 
     // Factor 1: Market Regime
     if (input.regime.type === 'STRONG_UPTREND' || input.regime.type === 'STRONG_DOWNTREND') {
-      targetSeconds *= 1.35;
-      factors.push(`Strong trend (${input.regime.type}) favors trend ride`);
+      targetMinutes += 3.5;
+      factors.push(`Strong trend (${input.regime.type}) favors extended trend ride`);
     } else if (input.regime.type === 'HIGH_VOLATILITY') {
-      targetSeconds *= 0.55;
-      factors.push('High volatility turbulence reduces safe exposure horizon');
+      targetMinutes -= 4.0;
+      factors.push('High volatility turbulence tightens horizon toward 45m floor');
     } else if (input.regime.type === 'CONSOLIDATION' || input.regime.type === 'SIDEWAYS') {
-      targetSeconds *= 0.65;
-      factors.push('Consolidation regime favors brisk boundary resolution');
+      targetMinutes -= 3.0;
+      factors.push('Consolidation regime favors lower end of 45–59m window');
     }
 
     // Factor 4 & 5: Momentum strength/persistence + directional stability
     const momentumAbs = Math.abs(micro?.momentum ?? 0);
     if (momentumAbs > 0.65 && (micro?.confidence ?? 0.5) >= 0.7) {
-      targetSeconds *= 0.8;
+      targetMinutes -= 2.0;
       factors.push('Crisp impulse momentum stability');
     }
 
-    // Factor 6: Candle structure / engulfing / 3-soldier acceleration
+    // Factor 6: Candle structure / engulfing / 3-soldier persistence
     if (
       pattern?.pattern === 'BULLISH_ENGULFING' ||
       pattern?.pattern === 'BEARISH_ENGULFING'
     ) {
-      targetSeconds *= 0.75;
+      targetMinutes -= 2.0;
       factors.push('Engulfing breakout candle');
     } else if (
       pattern?.pattern === 'THREE_WHITE_SOLDIERS' ||
       pattern?.pattern === 'THREE_BLACK_CROWS'
     ) {
-      targetSeconds *= 1.15;
+      targetMinutes += 2.0;
       factors.push('3-candle persistent structure');
     }
 
     // Factor 7: Multi-timeframe agreement
     if (mtf && mtf.consistency >= 0.75) {
-      targetSeconds *= 1.25;
+      targetMinutes += 2.5;
       factors.push(`MTF alignment (${Math.round(mtf.consistency * 100)}%) supports follow-through`);
     } else if (mtf && mtf.consistency < 0.45) {
-      targetSeconds *= 0.7;
-      factors.push('Weak MTF agreement shortens target decay');
+      targetMinutes -= 2.5;
+      factors.push('Weak MTF agreement pulls duration closer to 45m floor');
     }
 
     // Factor 9: Expected signal decay
     const signalDecaySeconds =
       input.expectedSignalDecaySeconds ??
-      (volProfile.relativeAtrRatio >= 1.5 ? 60 : mtf && mtf.consistency >= 0.75 ? 600 : 300);
-    targetSeconds = Math.min(targetSeconds, signalDecaySeconds * 0.9);
-
-    // Factor 10: Risk & early-exit policy alignment
-    if (input.earlyExitPolicy?.enabled && input.earlyExitPolicy.autoExecute && targetSeconds >= 60) {
-      // Slightly more room when active early-exit protection monitors bid_price before expiry
-      targetSeconds *= 1.1;
-      factors.push('Early-exit risk shield active');
+      (volProfile.relativeAtrRatio >= 1.5
+        ? 2700
+        : mtf && mtf.consistency >= 0.75
+        ? 3540
+        : 3120);
+    if (signalDecaySeconds >= STRICT_MIN_DURATION_SECONDS && signalDecaySeconds <= STRICT_MAX_DURATION_SECONDS) {
+      targetMinutes = targetMinutes * 0.75 + (signalDecaySeconds / 60) * 0.25;
+    } else if (signalDecaySeconds < STRICT_MIN_DURATION_SECONDS) {
+      targetMinutes -= 2.0;
     }
 
-    // Calibrated historical duration nudge ONLY when calibrated (sample >= minSampleCount)
-    if (!calibrationEval.uncalibrated && calibrationEval.bestBucket) {
-      const calSec = durationToSeconds(
-        calibrationEval.bestBucket.duration,
-        calibrationEval.bestBucket.durationUnit
+    // Factor 10: Strict +40% auto-sell monitoring window note
+    if (input.earlyExitPolicy?.enabled && input.earlyExitPolicy.autoExecute) {
+      factors.push('+40% target-only live exit monitoring active');
+    }
+
+    // Calibrated historical duration nudge ONLY when calibrated and within strict 45-59m
+    if (
+      !calibrationEval.uncalibrated &&
+      calibrationEval.bestBucket &&
+      calibrationEval.bestBucket.durationUnit === 'minutes' &&
+      calibrationEval.bestBucket.duration >= STRICT_MIN_DURATION_MINUTES &&
+      calibrationEval.bestBucket.duration <= STRICT_MAX_DURATION_MINUTES
+    ) {
+      targetMinutes = targetMinutes * 0.55 + calibrationEval.bestBucket.duration * 0.45;
+      factors.push(
+        `Calibrated history favors ${calibrationEval.bestBucket.duration}m`
       );
-      if (calSec > 0) {
-        targetSeconds = targetSeconds * 0.5 + calSec * 0.5;
-        factors.push(
-          `Calibrated history favors ${calibrationEval.bestBucket.duration}${calibrationEval.bestBucket.durationUnit}`
-        );
-      }
     }
 
     // Bollinger extreme tight squeeze -> HOLD check if severe chop
     if (bb && bb.upper && bb.lower && currentPrice > 0) {
       const bbWidth = (bb.upper - bb.lower) / currentPrice;
-      if (bbWidth < 0.0012 && governance.fallbackBehavior === 'HOLD') {
-        const baseline = this.normalizeToLegalDuration({
-          symbol: input.symbol,
-          requestedDuration: 3,
-          requestedUnit: 'minutes',
-          contractType: input.contractType,
-          strategyId,
-          governance,
-        });
+      if (bbWidth < 0.0012) {
         return {
           action: 'HOLD',
-          duration: baseline.duration,
-          unit: baseline.unit,
-          originalDuration: baseline.duration,
-          originalUnit: baseline.unit,
+          duration: minAllowedMin,
+          unit: 'minutes',
+          originalDuration: minAllowedMin,
+          originalUnit: 'minutes',
           wasAdjusted: false,
           holdReason: `Bollinger compression (${(bbWidth * 100).toFixed(3)}%) makes directional expiry edge unreliable.`,
           recommendation: null,
@@ -970,7 +927,7 @@ export class AdaptiveContractDurationEngine {
       }
     }
 
-    // Validated AI recommendation blend (only if structured, unit-explicit, non-expired, and symbol-matching)
+    // Validated AI recommendation blend (only if structured, explicit 'minutes' in 45..59, non-expired, symbol-matching)
     if (input.aiRecommendation) {
       const aiCheck = this.validateStructuredRecommendation(
         input.aiRecommendation,
@@ -978,123 +935,50 @@ export class AdaptiveContractDurationEngine {
         'GEMINI_AI'
       );
       if (aiCheck.valid && aiCheck.recommendation) {
-        const aiSec = durationToSeconds(aiCheck.recommendation.value, aiCheck.recommendation.unit);
-        if (aiCheck.recommendation.unit !== 'ticks' && aiSec > 0) {
-          targetSeconds = targetSeconds * 0.7 + aiSec * 0.3;
-          factors.push(`AI structured advisory (${aiCheck.recommendation.value}${aiCheck.recommendation.unit})`);
-        } else if (aiCheck.recommendation.unit === 'ticks' && confPct >= 78 && volProfile.relativeAtrRatio >= 1.5) {
-          const tickNorm = this.normalizeToLegalDuration({
-            symbol: input.symbol,
-            requestedDuration: aiCheck.recommendation.value,
-            requestedUnit: 'ticks',
-            contractType: input.contractType,
-            strategyId,
-            governance,
-          });
-          if (tickNorm.valid) {
-            return this.buildSelectResult({
-              duration: tickNorm.duration,
-              unit: tickNorm.unit,
-              originalDuration: aiCheck.recommendation.value,
-              originalUnit: 'ticks',
-              wasAdjusted: tickNorm.adjusted,
-              adjustmentReason: tickNorm.adjustmentReason,
-              confPct,
-              strategyId,
-              strategyVersion,
-              symbol: input.symbol,
-              regime: input.regime.type,
-              chartTimeframeSeconds: input.chartTimeframeSeconds,
-              factors: [...factors, `AI tick scalp (${tickNorm.duration} ticks)`],
-              volProfile,
-              calibrationEval,
-              signalDecaySeconds,
-              source: input.source || 'ACDE',
-              now,
-            });
-          }
-        }
+        targetMinutes = targetMinutes * 0.7 + aiCheck.recommendation.value * 0.3;
+        factors.push(`AI structured advisory (${aiCheck.recommendation.value}m)`);
       }
     }
 
-    // Convert targetSeconds cleanly into optimal unit (ticks / seconds / minutes / hours / days)
-    const bounds = this.getSymbolDurationBounds(
-      input.symbol,
-      input.contractType || 'CALL',
-      governance,
-      strategyId,
-      now
+    let chosenValue = Math.max(
+      minAllowedMin,
+      Math.min(maxAllowedMin, Math.round(targetMinutes))
     );
-
-    let chosenValue = 3;
-    let chosenUnit: DurationUnit = 'minutes';
-
-    // Ultra-fast high-confidence high-ATR tick mode only when symbol supports ticks
-    if (
-      targetSeconds < 20 &&
-      bounds.supportedUnits.includes('ticks') &&
-      confPct >= 75 &&
-      volProfile.relativeAtrRatio >= 1.65
-    ) {
-      chosenUnit = 'ticks';
-      chosenValue = confPct >= 85 ? 5 : 8;
-    } else if (targetSeconds < 120 && bounds.supportedUnits.includes('seconds')) {
-      chosenUnit = 'seconds';
-      const snapped = [15, 30, 45, 60, 90].reduce((prev, curr) =>
-        Math.abs(curr - targetSeconds) < Math.abs(prev - targetSeconds) ? curr : prev
-      );
-      chosenValue = snapped;
-    } else if (targetSeconds < 3600) {
-      chosenUnit = 'minutes';
-      const mins = Math.max(1, Math.round(targetSeconds / 60));
-      const presets = [1, 2, 3, 5, 10, 15, 20, 30, 45];
-      chosenValue = presets.reduce((prev, curr) =>
-        Math.abs(curr - mins) < Math.abs(prev - mins) ? curr : prev
-      );
-    } else if (targetSeconds < 86400 && bounds.supportedUnits.includes('hours')) {
-      chosenUnit = 'hours';
-      chosenValue = Math.max(1, Math.min(12, Math.round(targetSeconds / 3600)));
-    } else if (bounds.supportedUnits.includes('days')) {
-      chosenUnit = 'days';
-      chosenValue = 1;
-    } else {
-      chosenUnit = 'minutes';
-      chosenValue = Math.max(1, Math.round(targetSeconds / 60));
-    }
 
     // Never lengthen duration after a recent loss when policy forbids it
     if (
       governance.recalibrationPolicy?.neverLengthenAfterLoss !== false &&
       (input.consecutiveLosses ?? 0) > 0 &&
-      input.lastLossDuration
+      input.lastLossDuration &&
+      input.lastLossDuration.unit === 'minutes' &&
+      Number.isInteger(input.lastLossDuration.value) &&
+      input.lastLossDuration.value >= minAllowedMin &&
+      input.lastLossDuration.value <= maxAllowedMin &&
+      chosenValue > input.lastLossDuration.value
     ) {
-      const lossSec = durationToSeconds(input.lastLossDuration.value, input.lastLossDuration.unit);
-      const chosenSec = durationToSeconds(chosenValue, chosenUnit);
-      if (lossSec > 0 && chosenSec > lossSec) {
-        chosenValue = input.lastLossDuration.value;
-        chosenUnit = input.lastLossDuration.unit;
-        factors.push('No-loss-recovery-lengthening guard kept horizon capped');
-      }
+      chosenValue = input.lastLossDuration.value;
+      factors.push('No-loss-recovery-lengthening guard kept horizon capped');
     }
 
     const normalized = this.normalizeToLegalDuration({
       symbol: input.symbol,
       requestedDuration: chosenValue,
-      requestedUnit: chosenUnit,
+      requestedUnit: 'minutes',
       contractType: input.contractType,
       strategyId,
       governance,
+      allowAdjustment: false,
     });
 
     if (!normalized.valid) {
       return {
         action: 'HOLD',
-        duration: chosenValue,
-        unit: chosenUnit,
+        duration: minAllowedMin,
+        unit: 'minutes',
         originalDuration: chosenValue,
-        originalUnit: chosenUnit,
+        originalUnit: 'minutes',
         wasAdjusted: false,
-        holdReason: normalized.rejectionReason || 'Duration outside broker & governance policy bounds.',
+        holdReason: normalized.rejectionReason || 'Duration outside strict 45–59m broker & governance bounds.',
         recommendation: null,
         volatilityProfile: volProfile,
         calibration: {
@@ -1110,11 +994,10 @@ export class AdaptiveContractDurationEngine {
 
     return this.buildSelectResult({
       duration: normalized.duration,
-      unit: normalized.unit,
+      unit: 'minutes',
       originalDuration: normalized.originalDuration,
-      originalUnit: normalized.originalUnit,
-      wasAdjusted: normalized.adjusted,
-      adjustmentReason: normalized.adjustmentReason,
+      originalUnit: 'minutes',
+      wasAdjusted: false,
       confPct,
       strategyId,
       strategyVersion,
@@ -1223,7 +1106,7 @@ export class AdaptiveContractDurationEngine {
     const governance = params.governance || DEFAULT_DURATION_GOVERNANCE;
     const isManual = params.source === 'MANUAL';
 
-    // Validate recommendation if provided by AI/Autonomous source
+    // Validate recommendation if provided by AI/Autonomous source or attached to manual
     let validatedRec: DurationRecommendation | null = null;
     if (params.recommendation) {
       const recCheck = this.validateStructuredRecommendation(
@@ -1246,8 +1129,7 @@ export class AdaptiveContractDurationEngine {
       validatedRec = recCheck.recommendation;
     }
 
-    // Respect manual operator override unless broker/safety rules forbid it
-    const allowAdjustment = !(isManual && governance.mode === 'MANUAL_OVERRIDE');
+    // Strict 45-59m enforcement: NEVER adjust, round, clamp, or convert units silently
     const legalCheck = this.normalizeToLegalDuration({
       symbol: params.symbol,
       requestedDuration: params.requestedDuration,
@@ -1255,7 +1137,7 @@ export class AdaptiveContractDurationEngine {
       contractType: params.contractType,
       strategyId: params.strategyId,
       governance,
-      allowAdjustment,
+      allowAdjustment: false,
     });
 
     if (!legalCheck.valid) {
@@ -1277,16 +1159,14 @@ export class AdaptiveContractDurationEngine {
       unit: legalCheck.unit,
       originalDuration: legalCheck.originalDuration,
       originalUnit: legalCheck.originalUnit,
-      wasAdjusted: legalCheck.adjusted,
-      adjustmentReason: legalCheck.adjustmentReason,
+      wasAdjusted: false,
       validatedRecommendation: validatedRec,
     };
   }
 
   /**
-   * Verifies that a broker proposal quote's timestamps and expiry match the requested contract duration.
-   * CRITICAL: Tick contracts ('ticks'/'t') use tick-specific validation (valid integer ticks, fresh quote timestamps,
-   * future date_expiry) and NEVER compare tick counts against wall-clock seconds!
+   * Verifies that a broker proposal quote's timestamps and expiry match the requested
+   * 45-59 whole-minute contract duration before buying.
    */
   public verifyBrokerProposalExpiry(params: {
     symbol: string;
@@ -1303,6 +1183,23 @@ export class AdaptiveContractDurationEngine {
     const now = params.now ?? params.fetchedAt ?? Date.now();
     const derivCode = toDerivDurationUnit(params.requestedUnit);
     const maxQuoteAgeMs = 15_000;
+
+    if (
+      params.requestedUnit !== 'minutes' ||
+      !Number.isInteger(params.requestedDuration) ||
+      params.requestedDuration < STRICT_MIN_DURATION_MINUTES ||
+      params.requestedDuration > STRICT_MAX_DURATION_MINUTES
+    ) {
+      return {
+        verified: false,
+        requestedDuration: params.requestedDuration,
+        requestedDurationUnit: params.requestedUnit,
+        brokerDurationUnit: derivCode,
+        brokerConfirmedStartMs: params.dateStartMs,
+        brokerConfirmedExpiryMs: params.dateExpiryMs,
+        note: `Strict 45–59 minute policy rejected broker proposal check for ${params.requestedDuration} ${params.requestedUnit}.`,
+      };
+    }
 
     if (params.spotTimeMs !== undefined && now - params.spotTimeMs > maxQuoteAgeMs) {
       return {
@@ -1340,44 +1237,18 @@ export class AdaptiveContractDurationEngine {
       };
     }
 
-    // Tick contracts MUST validate using tick-specific rules — NEVER compare ticks to wall-clock seconds
-    if (params.requestedUnit === 'ticks') {
-      const bounds = this.getSymbolDurationBounds(params.symbol, 'CALL', params.governance);
-      const minT = bounds.effectiveBounds.minTicks ?? 1;
-      const maxT = bounds.effectiveBounds.maxTicks ?? 10;
-      const isInt = Number.isInteger(params.requestedDuration);
-
-      if (!isInt || params.requestedDuration < minT || params.requestedDuration > maxT) {
-        return {
-          verified: false,
-          requestedDuration: params.requestedDuration,
-          requestedDurationUnit: 'ticks',
-          brokerDurationUnit: 't',
-          brokerConfirmedStartMs: params.dateStartMs,
-          brokerConfirmedExpiryMs: params.dateExpiryMs,
-          note: `Invalid tick count ${params.requestedDuration}t outside broker tick bounds [${minT}..${maxT}].`,
-        };
-      }
-
-      return {
-        verified: true,
-        requestedDuration: params.requestedDuration,
-        requestedDurationUnit: 'ticks',
-        brokerDurationUnit: 't',
-        brokerConfirmedStartMs: params.dateStartMs,
-        brokerConfirmedExpiryMs: params.dateExpiryMs,
-        note: `Tick contract verified (${params.requestedDuration}t; broker expiry ceiling validated independently of wall-clock seconds).`,
-      };
-    }
-
-    // Time-based contracts compare expected duration seconds against (dateExpiryMs - baselineStartMs)
-    const expectedSec = durationToSeconds(params.requestedDuration, params.requestedUnit);
+    const expectedSec = durationToSeconds(params.requestedDuration, 'minutes');
     if (params.dateExpiryMs !== undefined) {
       const startRef = params.dateStartMs ?? params.fetchedAt;
       const observedSec = (params.dateExpiryMs - startRef) / 1000;
-      const toleranceSec = Math.max(5, Math.min(180, expectedSec * 0.08));
+      // Strict tolerance: match requested 45-59m duration closely AND stay strictly within 45-59m bounds
+      const toleranceSec = Math.max(5, Math.min(90, expectedSec * 0.03));
 
-      if (Math.abs(observedSec - expectedSec) > toleranceSec) {
+      if (
+        Math.abs(observedSec - expectedSec) > toleranceSec ||
+        observedSec < STRICT_MIN_DURATION_SECONDS - 15 ||
+        observedSec > STRICT_MAX_DURATION_SECONDS + 15
+      ) {
         return {
           verified: false,
           requestedDuration: params.requestedDuration,
@@ -1388,7 +1259,7 @@ export class AdaptiveContractDurationEngine {
           observedHorizonSeconds: Number(observedSec.toFixed(1)),
           expectedHorizonSeconds: expectedSec,
           toleranceSeconds: Number(toleranceSec.toFixed(1)),
-          note: `Broker expiry mismatch: observed ${observedSec.toFixed(1)}s vs requested ${expectedSec}s (±${toleranceSec.toFixed(1)}s tolerance).`,
+          note: `Broker expiry mismatch: observed ${observedSec.toFixed(1)}s vs requested ${expectedSec}s (±${toleranceSec.toFixed(1)}s tolerance, strict [${STRICT_MIN_DURATION_SECONDS}s..${STRICT_MAX_DURATION_SECONDS}s]).`,
         };
       }
 
@@ -1402,7 +1273,7 @@ export class AdaptiveContractDurationEngine {
         observedHorizonSeconds: Number(observedSec.toFixed(1)),
         expectedHorizonSeconds: expectedSec,
         toleranceSeconds: Number(toleranceSec.toFixed(1)),
-        note: `Broker expiry verified (${observedSec.toFixed(0)}s ≈ requested ${expectedSec}s).`,
+        note: `Broker expiry verified (${observedSec.toFixed(0)}s ≈ requested ${expectedSec}s within strict 45–59m policy).`,
       };
     }
 
@@ -1414,7 +1285,7 @@ export class AdaptiveContractDurationEngine {
       brokerConfirmedStartMs: params.dateStartMs,
       brokerConfirmedExpiryMs: params.dateExpiryMs,
       expectedHorizonSeconds: expectedSec,
-      note: 'Broker proposal response omitted date_expiry; cannot verify time-based contract expiry.',
+      note: 'Broker proposal response omitted date_expiry; cannot verify 45–59 minute contract expiry.',
     };
   }
 }
@@ -1426,23 +1297,15 @@ export function toEnhancedTradeDuration(
   recommendedBy = 'ACDE'
 ): EnhancedTradeDuration {
   const sec = durationToSeconds(acdeResult.duration, acdeResult.unit);
-  const category: EnhancedTradeDuration['category'] =
-    acdeResult.unit === 'ticks' || sec <= 10
-      ? 'ultra_fast'
-      : sec <= 60
-      ? 'scalp'
-      : sec <= 600
-      ? 'standard'
-      : 'swing';
 
   return {
     value: acdeResult.duration,
     unit: acdeResult.unit as TradeDurationUnit,
     seconds: sec,
     label: `${formatDurationLabel(acdeResult.duration, acdeResult.unit)} (${acdeResult.action === 'HOLD' ? 'HOLD' : 'ACDE'})`,
-    category,
+    category: 'swing',
     recommendedBy: acdeResult.recommendation?.source || recommendedBy,
-    rationale: acdeResult.holdReason || acdeResult.recommendation?.rationale || 'Market-aware normalized horizon',
+    rationale: acdeResult.holdReason || acdeResult.recommendation?.rationale || 'Strict 45–59m market-aware horizon',
     confidence: acdeResult.recommendation?.confidence,
     strategyId: acdeResult.recommendation?.strategyId,
     strategyVersion: acdeResult.recommendation?.strategyVersion,

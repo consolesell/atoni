@@ -9,6 +9,8 @@ import {
   normalizeContractId,
   normalizeSettledResult,
 } from './contractLifecycle';
+import { calculateMinimumSaleValue, calculateTargetProfitAmount } from './earlySellingEngine';
+import { STRICT_DEFAULT_DURATION_MINUTES } from './adaptiveDurationEngine';
 
 export interface ReconcileBrokerInput {
   openPortfolioContracts?: Array<{
@@ -319,13 +321,16 @@ export class PortfolioReconciler {
         params.defaultSymbol ||
         'R_100';
 
+      const stakeAmt =
+        typeof c.buy_price === 'number' && c.buy_price > 0 ? c.buy_price : existing?.amount ?? 1;
+
       const brokerPatch: TradeRecord = {
         id: existing?.id || cid,
         contract_id: c.contract_id,
         timestamp: existing?.timestamp || (c.date_start ? new Date(c.date_start * 1000).toISOString() : new Date().toISOString()),
         mode: existing?.mode || params.mode,
         symbol: inferredSymbol,
-        amount: typeof c.buy_price === 'number' && c.buy_price > 0 ? c.buy_price : existing?.amount ?? 1,
+        amount: stakeAmt,
         decision: existing?.decision || decision,
         result: existing && isOpenTrade(existing) ? existing.result : 'PENDING',
         profit: existing?.profit ?? 0,
@@ -333,11 +338,14 @@ export class PortfolioReconciler {
         confidence: existing?.confidence ?? 0.65,
         agent: existing?.agent || 'Deriv Portfolio',
         regime: existing?.regime || 'NEUTRAL',
-        duration: existing?.duration ?? 1,
+        duration: existing?.duration ?? STRICT_DEFAULT_DURATION_MINUTES,
         durationUnit: existing?.durationUnit ?? 'minutes',
         entryPrice: existing?.entryPrice ?? 0,
         dateStart: c.date_start ?? existing?.dateStart,
         dateExpiry: c.expiry_time ?? existing?.dateExpiry,
+        targetProfitAmount: existing?.targetProfitAmount ?? calculateTargetProfitAmount(stakeAmt),
+        minimumSaleValue: existing?.minimumSaleValue ?? calculateMinimumSaleValue(stakeAmt),
+        targetSellState: existing?.targetSellState ?? 'MONITORING',
         isDerivRealTime: true,
         status: 'open',
         accountId: existing?.accountId ?? params.accountId ?? undefined,
@@ -454,11 +462,19 @@ export class PortfolioReconciler {
         confidence: 0.6,
         agent: 'Deriv Statement Sync',
         regime: 'NEUTRAL',
-        duration: 1,
+        duration: STRICT_DEFAULT_DURATION_MINUTES,
         durationUnit: 'minutes',
         entryPrice: 0,
         accountId: params.accountId ?? undefined,
       };
+
+      const targetAmount = baseRecord.targetProfitAmount ?? calculateTargetProfitAmount(stake);
+      const minSaleVal = baseRecord.minimumSaleValue ?? calculateMinimumSaleValue(stake);
+      const inferredEarlyReason =
+        baseRecord.sellReason ??
+        (sellPrice >= minSaleVal - 0.001 && Math.round(profit * 100) >= Math.round(targetAmount * 100)
+          ? 'TARGET_40_PERCENT'
+          : 'MANUAL');
 
       const settledTrade = mergeTradeRecords(baseRecord, {
         id: baseRecord.id,
@@ -467,13 +483,19 @@ export class PortfolioReconciler {
         profit,
         payout: typeof tx.payout === 'number' ? tx.payout : baseRecord.payout,
         sellPrice,
+        soldFor: sellPrice,
         sellTransactionId: tx.transaction_id,
         earlyExited: Boolean(isEarlySold || normalizedResult === 'SOLD'),
+        sellReason: isEarlySold ? inferredEarlyReason : 'BROKER_EXPIRY',
+        targetSellState: isEarlySold ? 'BROKER_CONFIRMED_SOLD' : baseRecord.targetSellState,
         exitReason: isEarlySold
-          ? baseRecord.exitReason || 'Early Sold (Broker Statement Sync)'
+          ? baseRecord.exitReason ||
+            (inferredEarlyReason === 'TARGET_40_PERCENT'
+              ? '+40% Target Auto-Sold (Broker Statement Sync)'
+              : 'Manual Early Exit (Broker Statement Sync)')
           : profit > 0
-          ? 'Broker Statement Win'
-          : 'Broker Statement Loss',
+          ? 'Broker Statement Win (Expiry)'
+          : 'Broker Statement Loss (Expiry)',
         settlementSource: 'STATEMENT_RECONCILE',
         settledAt: txTimeSec ? txTimeSec * 1000 : Date.now(),
         status: 'closed',

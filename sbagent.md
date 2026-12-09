@@ -8,7 +8,8 @@
 - **Execution Interval**: 15s adaptive tick frequency
 - **Target Assets**: Deriv Synthetic Volatility Indices (1HZ10V, 1HZ25V, 1HZ50V, 1HZ75V, 1HZ100V)
 - **Primary Contract**: Rise / Fall (Binary Call / Put)
-- **Suggested Expiry**: 10 to 30 minutes (volatility-adjusted)
+- **Suggested Expiry**: Strictly 45 to 59 whole minutes (volatility-adjusted within 45–59m)
+- **Automatic Take-Profit Target**: Strictly +40% net profit (`originalStake × 0.40`) on live broker sell quote when `is_valid_to_sell` is active (all earlier automatic protective/trailing exits disabled)
 
 ---
 

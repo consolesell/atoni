@@ -395,7 +395,7 @@ export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
                 <span className="text-cyan-400 italic">&ldquo;{interimText}&rdquo;</span>
               ) : isListening ? (
                 <span className="text-theme-muted italic">
-                  Say &ldquo;Open Rise&rdquo;, &ldquo;Open Fall&rdquo;, or &ldquo;Target 10 mins&rdquo;
+                  Say &ldquo;Open Rise&rdquo;, &ldquo;Open Fall&rdquo;, or &ldquo;Duration 45 minutes&rdquo;
                 </span>
               ) : (
                 <span className="text-theme-muted">
@@ -446,11 +446,11 @@ export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
               </button>
               <button
                 type="button"
-                onClick={() => handleSimulateCommand('Set target to 10 minutes')}
+                onClick={() => handleSimulateCommand('Set duration to 45 minutes')}
                 className="min-h-[38px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg surface-muted border border-theme text-theme-secondary hover:text-cyan-400 transition-colors text-left cursor-pointer"
               >
                 <Clock className="w-3 h-3 text-cyan-400 shrink-0" />
-                <span className="truncate">&ldquo;Target 10 mins&rdquo;</span>
+                <span className="truncate">&ldquo;45 mins&rdquo;</span>
               </button>
               <button
                 type="button"
@@ -490,8 +490,7 @@ export const VoiceCommandHUD: React.FC<VoiceCommandHUDProps> = (props) => {
                   <strong className="text-rose-400">&ldquo;Open Fall&rdquo;</strong> — Place order
                 </li>
                 <li>
-                  <strong className="text-cyan-400">&ldquo;Set target to 10 minutes&rdquo;</strong> /{' '}
-                  <strong className="text-cyan-400">&ldquo;5 ticks&rdquo;</strong> — Expiry
+                  <strong className="text-cyan-400">&ldquo;Set duration to 45 minutes&rdquo;</strong> — Strict 45–59m expiry
                 </li>
                 <li>
                   <strong className="text-amber-400">&ldquo;Set stake to 5&rdquo;</strong> — Stake size

@@ -193,8 +193,14 @@ function createExecutionBrokerStub(): ExecutionBrokerAdapter {
     getSelectedAccountId: () => 'VRTC9991',
     getBalanceSnapshot: () => createFreshBalanceSnapshot(500),
     areRequiredSubscriptionsActive: () => true,
-    requestProposalQuote: async ({ amount, symbol }) => {
+    requestProposalQuote: async ({ amount, symbol, duration, duration_unit }) => {
       const now = Date.now();
+      const unitMs =
+        duration_unit === 'seconds'
+          ? duration * 1000
+          : duration_unit === 'minutes'
+          ? duration * 60_000
+          : duration * 2000;
       return {
         proposalId: `prop_${now}`,
         askPrice: amount,
@@ -204,7 +210,7 @@ function createExecutionBrokerStub(): ExecutionBrokerAdapter {
         fetchedAt: now,
         expiresAt: now + 15_000,
         dateStartMs: now,
-        dateExpiryMs: now + 60_000,
+        dateExpiryMs: now + unitMs,
         symbol,
         brokerDurationVerified: true,
       };
@@ -460,7 +466,7 @@ test('K4. Hysteresis prevents thrashing on small deltas, enforces confirmation s
     },
     overallScore,
     recommendedAction: 'BUY' as const,
-    acdeDuration: { value: 3, unit: 'minutes' as const, approved: true },
+    acdeDuration: { value: 45, unit: 'minutes' as const, approved: true },
     quarantine: null,
     snapshot: symbol === '1HZ10V' ? baseSnap : altSnap,
     evaluatedAt: Date.now(),
@@ -571,7 +577,7 @@ test('K5. Safe two-phase transition locks purchases during PENDING_VERIFICATION,
     symbol: '1HZ10V',
     contractType: 'CALL',
     stake: 2,
-    duration: 3,
+    duration: 45,
     durationUnit: 'minutes',
   });
   assert.equal(blockedBuy.executed, false);

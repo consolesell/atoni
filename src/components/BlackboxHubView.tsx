@@ -312,102 +312,66 @@ export const BlackboxHubView: React.FC<BlackboxHubViewProps> = ({
               </span>
             </div>
             <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
-              <span className="text-theme-secondary">Profit Lock Auto</span>
-              <span className="font-bold text-amber-400">
-                {trailingStopConfig.profitLockEnabled
-                  ? `ON (${trailingStopConfig.profitLockThresholdPercent ?? 50}%)`
-                  : 'OFF'}
+              <span className="text-theme-secondary">Auto-Sell Policy</span>
+              <span className="font-bold text-emerald-400">
+                +40% Net Profit Only
               </span>
             </div>
             <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
-              <span className="text-theme-secondary">Trailing Stop</span>
-              <span className="font-bold text-cyan-400">
-                {trailingStopConfig.enabled
-                  ? `${trailingStopConfig.distanceValue} ${trailingStopConfig.distanceType}`
-                  : 'OFF'}
+              <span className="text-theme-secondary">Trailing / Decay Exits</span>
+              <span className="font-bold text-theme-muted">
+                DISABLED
               </span>
             </div>
             <div className="flex justify-between items-center surface-card p-2 rounded-lg border border-theme">
               <span className="text-theme-secondary">Duration Bound</span>
-              <span className="font-bold text-theme-primary">
-                {sniperSetup?.recommendedDuration?.label || 'Adaptive ACDE'}
+              <span className="font-bold text-cyan-400">
+                {sniperSetup?.recommendedDuration?.label || '45–59m Strict'}
               </span>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Control Panels: Profit Lock Automation & Agentic Martingale */}
+      {/* Control Panels: Strict Target-Only +40% Auto-Sell & Agentic Martingale */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Module 1: Trailing Stop-Loss & Profit Lock Engine Settings */}
-        <div className="p-4 sm:p-5 surface-muted border border-theme rounded-xl flex flex-col gap-4">
+        {/* Module 1: Strict Target-Only +40% Auto-Sell Governance */}
+        <div className="p-4 sm:p-5 surface-muted border border-emerald-500/30 rounded-xl flex flex-col gap-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="p-2 rounded-lg bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
+              <div className="p-2 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
                 <Lock className="w-4 h-4" />
               </div>
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-theme-primary font-mono">
-                  PROFIT LOCK AUTOMATION
+                  TARGET-ONLY +40% AUTO-SELL
                 </h3>
                 <p className="text-xs text-theme-secondary font-sans">
-                  Tightens trailing stop protection when target threshold is reached and executes early sell on trigger.
+                  Automatic resale executes strictly when live Deriv bid reaches 1.40x original stake and is_valid_to_sell is active.
                 </p>
               </div>
             </div>
 
-            <label className="relative inline-flex items-center cursor-pointer shrink-0">
-              <input
-                type="checkbox"
-                checked={trailingStopConfig.profitLockEnabled ?? true}
-                onChange={(e) => {
-                  sound.play('toggle');
-                  triggerHaptic('light');
-                  onUpdateTrailingStopConfig({
-                    ...trailingStopConfig,
-                    profitLockEnabled: e.target.checked,
-                  });
-                }}
-                className="sr-only peer"
-                aria-label="Toggle Profit Lock Automation"
-              />
-              <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
-            </label>
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-mono font-bold shrink-0">
+              ENFORCED
+            </span>
           </div>
 
-          <div className="flex flex-col gap-2 surface-card p-3.5 rounded-xl border border-theme">
-            <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-              <span className="text-theme-secondary">Target Profit Lock Threshold</span>
-              <span className="font-bold text-amber-400">
-                {trailingStopConfig.profitLockThresholdPercent ?? 50}% of Max Payout
+          <div className="flex flex-col gap-2 surface-card p-3.5 rounded-xl border border-theme text-xs font-mono tabular-nums">
+            <div className="flex items-center justify-between">
+              <span className="text-theme-secondary">Take-Profit Formula</span>
+              <span className="font-bold text-emerald-400">
+                minSale = 1.40 × Stake
               </span>
             </div>
-
-            <div className="grid grid-cols-4 gap-2 text-xs font-mono tabular-nums">
-              {[25, 50, 75, 100].map((pct) => (
-                <button
-                  key={pct}
-                  type="button"
-                  onClick={() => {
-                    sound.play('click');
-                    triggerHaptic('light');
-                    onUpdateTrailingStopConfig({
-                      ...trailingStopConfig,
-                      profitLockThresholdPercent: pct,
-                    });
-                  }}
-                  className={`min-h-[40px] py-1.5 rounded-lg font-bold border transition-colors ${
-                    (trailingStopConfig.profitLockThresholdPercent ?? 50) === pct
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
-                      : 'surface-muted border-theme text-theme-secondary hover:text-theme-primary'
-                  }`}
-                >
-                  {pct}%
-                </button>
-              ))}
+            <div className="flex items-center justify-between">
+              <span className="text-theme-secondary">Contract Expiry Window</span>
+              <span className="font-bold text-cyan-400">
+                45–59 Minutes (&quot;m&quot;)
+              </span>
             </div>
-            <p className="text-[11px] text-theme-muted font-sans mt-1">
-              Once an open contract reaches {trailingStopConfig.profitLockThresholdPercent ?? 50}% of peak threshold, trailing stop defense tightens to protect gains.
+            <p className="text-[11px] text-theme-muted font-sans mt-1 leading-relaxed">
+              Trailing stops, profit-protection ratchets, signal deterioration, max-loss cuts, and time-decay exits are disabled. Manual close remains available anytime Deriv resale is active.
             </p>
           </div>
         </div>

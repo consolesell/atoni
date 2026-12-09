@@ -196,9 +196,24 @@ export function mergeTradeRecords(
     earlyExited: resolvedEarlyExited,
     requestedDuration: existing.requestedDuration ?? incoming.requestedDuration ?? existing.duration,
     requestedDurationUnit: existing.requestedDurationUnit ?? incoming.requestedDurationUnit ?? existing.durationUnit,
+    brokerConfirmedDuration: incoming.brokerConfirmedDuration ?? existing.brokerConfirmedDuration,
+    brokerConfirmedDurationUnit: incoming.brokerConfirmedDurationUnit ?? existing.brokerConfirmedDurationUnit,
     brokerConfirmedStartMs: existing.brokerConfirmedStartMs ?? incoming.brokerConfirmedStartMs,
     brokerConfirmedExpiryMs: existing.brokerConfirmedExpiryMs ?? incoming.brokerConfirmedExpiryMs,
     chartTimeframeSeconds: existing.chartTimeframeSeconds ?? incoming.chartTimeframeSeconds,
+    targetProfitAmount: pickFinite(incoming.targetProfitAmount, existing.targetProfitAmount),
+    minimumSaleValue: pickFinite(incoming.minimumSaleValue, existing.minimumSaleValue),
+    targetTriggeredAt: incoming.targetTriggeredAt ?? existing.targetTriggeredAt,
+    requestedSellPrice: pickFinite(incoming.requestedSellPrice, existing.requestedSellPrice),
+    soldFor: pickFinite(incoming.soldFor, existing.soldFor),
+    sellReason:
+      incoming.sellReason ??
+      existing.sellReason ??
+      (!resolvedEarlyExited && isTerminalTradeResult(finalResult) ? 'BROKER_EXPIRY' : undefined),
+    targetSellState:
+      finalResult === 'SOLD'
+        ? (incoming.targetSellState ?? existing.targetSellState ?? 'BROKER_CONFIRMED_SOLD')
+        : (incoming.targetSellState ?? existing.targetSellState),
     strategyVersion: existing.strategyVersion ?? incoming.strategyVersion,
     executionSource: existing.executionSource ?? incoming.executionSource,
     rotationId: existing.rotationId ?? incoming.rotationId,

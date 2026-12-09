@@ -40,9 +40,7 @@ interface QuickSettingsModalProps {
 }
 
 const PRESET_STAKES = [0.35, 1, 2, 5, 10, 25];
-const QUICK_PRESET_DURATIONS = PRESET_DURATIONS.filter((p) =>
-  ['5 Ticks', '10 Ticks', '15s', '30s', '60s', '5m', '15m', '1h', '4h', '1d'].includes(p.label)
-);
+const QUICK_PRESET_DURATIONS = PRESET_DURATIONS;
 
 export const QuickSettingsModal: React.FC<QuickSettingsModalProps> = ({
   isOpen,
@@ -51,7 +49,7 @@ export const QuickSettingsModal: React.FC<QuickSettingsModalProps> = ({
   onStakeChange,
   duration,
   onDurationChange,
-  durationUnit = 'seconds',
+  durationUnit = 'minutes',
   botState,
   onUpdateBotState,
   isLiveMode: _isLiveMode,
@@ -196,10 +194,10 @@ export const QuickSettingsModal: React.FC<QuickSettingsModalProps> = ({
                 {formatDurationLabel(duration, durationUnit)}
               </span>
             </span>
-            <span className="text-[10px] text-theme-muted">Expiry Horizon</span>
+            <span className="text-[10px] text-theme-muted">45–59 Whole Minutes</span>
           </div>
 
-          <div className="grid grid-cols-5 gap-1.5">
+          <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
             {QUICK_PRESET_DURATIONS.map((preset) => {
               const isSelected = duration === preset.value && durationUnit === preset.unit;
               return (
@@ -207,7 +205,7 @@ export const QuickSettingsModal: React.FC<QuickSettingsModalProps> = ({
                   key={`${preset.unit}-${preset.value}`}
                   type="button"
                   onClick={() => {
-                    onDurationChange(preset.value, preset.unit);
+                    onDurationChange(preset.value, 'minutes');
                     triggerHaptic('selection');
                     sound.play('click');
                   }}

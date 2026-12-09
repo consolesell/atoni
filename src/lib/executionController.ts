@@ -17,7 +17,17 @@ import { derivWS as defaultDerivWS } from './derivWS';
 import { portfolioReconciler as defaultPortfolioReconciler, PortfolioReconciler } from './portfolioReconciler';
 import { tradeReadinessGuard as defaultReadinessGuard, TradeReadinessGuard } from './readinessGuard';
 import { TradeProposalQuote } from './riskEngine';
-import { acde, toDerivDurationUnit } from './adaptiveDurationEngine';
+import {
+  acde,
+  STRICT_MAX_DURATION_MINUTES,
+  STRICT_MIN_DURATION_MINUTES,
+  toDerivDurationUnit,
+} from './adaptiveDurationEngine';
+import {
+  calculateMinimumSaleValue,
+  calculateTargetProfitAmount,
+  TARGET_PROFIT_RATE,
+} from './earlySellingEngine';
 import { sanitizeForPersistence } from './securitySanitizer';
 import { balanceManager as defaultBalanceManager } from './balanceManager';
 import { isOpenTrade, normalizeContractId } from './contractLifecycle';
@@ -113,6 +123,9 @@ export interface SellExecutionResult {
   contractId: string | number;
   soldFor?: number;
   profit?: number;
+  requestedSellPrice?: number;
+  targetTriggeredAt?: number;
+  sellReason?: 'TARGET_40_PERCENT' | 'MANUAL';
   transactionId?: string | number;
   actualSaleTime?: number;
   actualHoldingMs?: number;
@@ -476,6 +489,41 @@ export class ExecutionController {
         };
       }
 
+      // 6b. Independent final strict 45-59m duration boundary immediately before proposal submission
+      const durationValidStrict =
+        durationResolution.unit === 'minutes' &&
+        Number.isInteger(durationResolution.duration) &&
+        durationResolution.duration >= STRICT_MIN_DURATION_MINUTES &&
+        durationResolution.duration <= STRICT_MAX_DURATION_MINUTES;
+      const brokerSupportCheck = acde.checkStrictDurationSupport(
+        request.symbol,
+        request.contractType,
+        effectiveGovernance,
+        request.agent || request.source,
+        now
+      );
+      const recMismatch =
+        Boolean(durationResolution.validatedRecommendation) &&
+        (durationResolution.validatedRecommendation!.unit !== 'minutes' ||
+          durationResolution.validatedRecommendation!.value !== durationResolution.duration);
+
+      if (!durationValidStrict || !brokerSupportCheck.supported || recMismatch) {
+        this.reconciler.markIntentFailed(intentId);
+        const reason = !brokerSupportCheck.supported
+          ? brokerSupportCheck.reason || `${request.symbol} does not support strict 45–59 minute contracts.`
+          : recMismatch
+          ? 'Structured DurationRecommendation diverges from execution duration.'
+          : `Final execution boundary rejected ${durationResolution.duration} ${durationResolution.unit}: permitted range is strictly 45–59 whole minutes.`;
+        this.recordEvent('PURCHASE', request.source, request.symbol, 'BLOCKED', reason, undefined, undefined, request.stake);
+        return {
+          executed: false,
+          status: 'BLOCKED',
+          blockers: [reason],
+          reason,
+          timestamp: Date.now(),
+        };
+      }
+
       // 7. Request verified Deriv proposal quote
       const quote = await this.broker.requestProposalQuote({
         symbol: request.symbol,
@@ -499,13 +547,24 @@ export class ExecutionController {
         now: Date.now(),
         governance: effectiveGovernance,
       });
-      if (quote.brokerDurationVerified === undefined) {
-        // Enforce strict verification when quote provides dateExpiryMs, or tick-check when unit is ticks
-        if (quote.dateExpiryMs !== undefined || durationResolution.unit === 'ticks') {
-          quote.brokerDurationVerified = expiryCheck.verified;
-          quote.brokerVerificationNote = expiryCheck.note;
-        }
+      if (!expiryCheck.verified || quote.brokerDurationVerified === false) {
+        this.reconciler.markIntentFailed(intentId);
+        const reason =
+          quote.brokerVerificationNote ||
+          expiryCheck.note ||
+          'Broker proposal expiry failed strict 45–59 minute verification.';
+        this.recordEvent('PURCHASE', request.source, request.symbol, 'BLOCKED', reason, undefined, quote.proposalId, request.stake);
+        return {
+          executed: false,
+          status: 'BLOCKED',
+          blockers: [reason],
+          reason,
+          proposalId: quote.proposalId,
+          timestamp: Date.now(),
+        };
       }
+      quote.brokerDurationVerified = true;
+      quote.brokerVerificationNote = quote.brokerVerificationNote || expiryCheck.note;
 
       this.reconciler.attachProposalId(intentId, quote.proposalId);
 
@@ -615,6 +674,10 @@ export class ExecutionController {
       const resolvedSessionId = request.sessionId ?? rotCtx.sessionId ?? undefined;
       const resolvedAccountId = selectedAccountId || authSession.accountId || authSession.loginid || undefined;
 
+      const stakePaid = buyResult.buy_price ?? maxPurchasePrice;
+      const targetProfitAmount = calculateTargetProfitAmount(stakePaid);
+      const minimumSaleValue = calculateMinimumSaleValue(stakePaid);
+
       const tradeRecord: TradeRecord = {
         id: canonicalContractId,
         contract_id: buyResult.contract_id,
@@ -622,7 +685,7 @@ export class ExecutionController {
         timestamp: new Date().toISOString(),
         mode,
         symbol: request.symbol,
-        amount: buyResult.buy_price ?? maxPurchasePrice,
+        amount: stakePaid,
         decision: request.contractType,
         result: 'PENDING',
         profit: 0,
@@ -635,17 +698,22 @@ export class ExecutionController {
         durationUnit: durationResolution.unit,
         requestedDuration: durationResolution.duration,
         requestedDurationUnit: durationResolution.unit,
+        brokerConfirmedDuration: durationResolution.duration,
+        brokerConfirmedDurationUnit: 'minutes',
         originalRequestedDuration: resolvedOrigDur,
         originalRequestedDurationUnit: resolvedOrigUnit,
         durationAdjustmentReason: resolvedAdjustReason,
         chartTimeframeSeconds: request.chartTimeframeSeconds,
         brokerConfirmedStartMs,
         brokerConfirmedExpiryMs,
-        brokerDurationVerified: quote.brokerDurationVerified ?? expiryCheck.verified,
+        brokerDurationVerified: true,
         brokerVerificationNote: quote.brokerVerificationNote ?? expiryCheck.note,
         durationRecommendation:
           durationResolution.validatedRecommendation ?? request.durationRecommendation ?? null,
         earlyExited: false,
+        targetProfitAmount,
+        minimumSaleValue,
+        targetSellState: 'MONITORING',
         isSniperTrade: request.isSniperTrade,
         confluenceScore: request.confluenceScore,
         entryPrice: quote.spot ?? 0,
@@ -661,9 +729,10 @@ export class ExecutionController {
         accountId: resolvedAccountId,
         syncStatus: 'LOCAL_ONLY',
         lastUpdatedAt: Date.now(),
-        trailingStopEnabled: request.trailingStopEnabled ?? cfg.trailingStop.enabled,
-        takeProfitEnabled: request.takeProfitEnabled,
-        takeProfitAmount: request.takeProfitAmount,
+        trailingStopEnabled: false,
+        profitLockEnabled: false,
+        takeProfitEnabled: true,
+        takeProfitAmount: targetProfitAmount,
         targetPrice: request.targetPrice,
         stopPrice: request.stopPrice,
       };
@@ -812,6 +881,60 @@ export class ExecutionController {
       };
     }
 
+    let effectiveMinPrice = request.minPrice ?? 0;
+    let targetTriggeredAt = trade.targetTriggeredAt;
+    const sellReason: 'TARGET_40_PERCENT' | 'MANUAL' =
+      request.source === 'MANUAL' ? 'MANUAL' : 'TARGET_40_PERCENT';
+
+    if (request.source !== 'MANUAL') {
+      if (request.policyTriggered !== 'TARGET_40_PERCENT') {
+        return {
+          sold: false,
+          contractId,
+          reason: `Autonomous exit policy "${request.policyTriggered || 'UNKNOWN'}" is disabled. Only strict +40% TARGET_40_PERCENT auto-selling is permitted.`,
+          status: 'REJECTED',
+        };
+      }
+
+      if (!trade.isDerivRealTime || typeof trade.bidPrice !== 'number' || !Number.isFinite(trade.bidPrice) || trade.bidPrice <= 0) {
+        return {
+          sold: false,
+          contractId,
+          reason: `Contract #${contractId} lacks a live Deriv bid_price quote; +40% auto-sell blocked.`,
+          status: 'REJECTED',
+        };
+      }
+
+      const stakeCents = Math.round((trade.amount || 0) * 100);
+      if (stakeCents <= 0) {
+        return {
+          sold: false,
+          contractId,
+          reason: `Contract #${contractId} has invalid original stake; +40% auto-sell blocked.`,
+          status: 'REJECTED',
+        };
+      }
+
+      const targetProfitCents = Math.round(stakeCents * TARGET_PROFIT_RATE);
+      const minSaleCents = stakeCents + targetProfitCents;
+      const bidCents = Math.round(trade.bidPrice * 100);
+      const liveNetCents = bidCents - stakeCents;
+
+      if (liveNetCents < targetProfitCents || bidCents < minSaleCents) {
+        const minSaleUsd = (minSaleCents / 100).toFixed(2);
+        return {
+          sold: false,
+          contractId,
+          reason: `Live bid $${trade.bidPrice.toFixed(2)} below strict +40% minimum sale value ($${minSaleUsd}).`,
+          status: 'REJECTED',
+        };
+      }
+
+      const strictMinimumSale = calculateMinimumSaleValue(trade.amount);
+      effectiveMinPrice = Math.max(strictMinimumSale, Number(request.minPrice || 0));
+      targetTriggeredAt = targetTriggeredAt ?? now;
+    }
+
     const lockKey = String(contractId);
     if (this.pendingSellContractIds.has(lockKey)) {
       return {
@@ -824,8 +947,11 @@ export class ExecutionController {
 
     this.pendingSellContractIds.add(lockKey);
     try {
-      const res = await this.broker.sellContract(contractId, request.minPrice ?? 0);
+      const res = await this.broker.sellContract(contractId, effectiveMinPrice);
       const soldFor = Number(res.sold_for);
+      if (!Number.isFinite(soldFor) || soldFor <= 0) {
+        throw new Error('Broker sell response missing valid sold_for value.');
+      }
       const profit = Number((soldFor - (trade.amount || 0)).toFixed(2));
       const actualSaleTime = now;
       const startRef =
@@ -839,7 +965,7 @@ export class ExecutionController {
         request.source,
         trade.symbol,
         'SOLD',
-        `${request.reason} (sold_for=$${soldFor.toFixed(2)}, P/L=${profit >= 0 ? '+' : ''}$${profit.toFixed(2)})`,
+        `${request.reason} (sold_for=$${soldFor.toFixed(2)}, min_price=$${effectiveMinPrice.toFixed(2)}, P/L=${profit >= 0 ? '+' : ''}$${profit.toFixed(2)})`,
         contractId,
         undefined,
         soldFor
@@ -847,7 +973,7 @@ export class ExecutionController {
       defaultAuditLogger.record({
         type: 'RISK_SHIELD',
         symbol: trade.symbol,
-        action: `EARLY_SELL_${request.policyTriggered || request.source}`,
+        action: `${sellReason}_${request.source}`,
         reason: `${request.reason} → sold #$${soldFor.toFixed(2)} (Net ${profit >= 0 ? '+' : ''}$${profit.toFixed(2)}).`,
         pnlImpact: profit,
       });
@@ -857,6 +983,9 @@ export class ExecutionController {
         contractId,
         soldFor,
         profit,
+        requestedSellPrice: effectiveMinPrice,
+        targetTriggeredAt,
+        sellReason,
         transactionId: res.transaction_id,
         actualSaleTime,
         actualHoldingMs,

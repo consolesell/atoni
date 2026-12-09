@@ -1920,12 +1920,29 @@ export class DerivWebSocketClient {
           contractsSupported = false;
           rejectionCodes.push('CONTRACT_UNSUPPORTED');
           reasons.push(`Contract type ${targetType} not supported for ${params.symbol}.`);
-        } else if (params.duration !== undefined && params.durationUnit) {
-          const unit = fromDerivDurationUnit(params.durationUnit);
-          if (unit && !meta.supportedUnits.includes(unit)) {
+        } else {
+          const strictSupport = acde.checkStrictDurationSupport(params.symbol, targetType);
+          if (!strictSupport.supported) {
             contractsSupported = false;
             rejectionCodes.push('CONTRACT_UNSUPPORTED');
-            reasons.push(`Duration unit ${unit} not supported on ${params.symbol} for ${targetType}.`);
+            reasons.push(
+              strictSupport.reason ||
+                `${params.symbol} (${targetType}) does not support strict 45–59m contracts.`
+            );
+          } else if (params.duration !== undefined && params.durationUnit) {
+            const unit = fromDerivDurationUnit(params.durationUnit);
+            if (
+              unit !== 'minutes' ||
+              !Number.isInteger(params.duration) ||
+              params.duration < strictSupport.minMinute ||
+              params.duration > strictSupport.maxMinute
+            ) {
+              contractsSupported = false;
+              rejectionCodes.push('CONTRACT_UNSUPPORTED');
+              reasons.push(
+                `Requested duration ${params.duration} ${unit || params.durationUnit} unsupported under strict 45–59m rules on ${params.symbol} (${targetType}).`
+              );
+            }
           }
         }
       }
@@ -1991,7 +2008,7 @@ export class DerivWebSocketClient {
           symbol: params.symbol,
           amount: 1,
           contract_type: targetType,
-          duration: params.duration ?? 2,
+          duration: params.duration ?? 45,
           duration_unit: params.durationUnit ?? 'm',
           currency: params.currency,
         });

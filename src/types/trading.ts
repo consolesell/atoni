@@ -317,6 +317,14 @@ export interface TrailingStopConfig {
   profitLockSecuredPercent?: number;   // portion secured into balance
 }
 
+export type StrictSellReason = 'TARGET_40_PERCENT' | 'MANUAL' | 'BROKER_EXPIRY';
+
+export type TargetSellLifecycleState =
+  | 'MONITORING'
+  | 'TARGET_REACHED'
+  | 'SELL_SUBMITTED'
+  | 'BROKER_CONFIRMED_SOLD';
+
 export interface TradeRecord {
   id: string;
   timestamp: string;
@@ -344,6 +352,8 @@ export interface TradeRecord {
   durationUnit?: DurationUnit;
   requestedDuration?: number;
   requestedDurationUnit?: DurationUnit;
+  brokerConfirmedDuration?: number;
+  brokerConfirmedDurationUnit?: DurationUnit;
   originalRequestedDuration?: number;
   originalRequestedDurationUnit?: DurationUnit;
   durationAdjustmentReason?: string;
@@ -363,6 +373,13 @@ export interface TradeRecord {
   exitPrice?: number;
   exitSpot?: number;
   sellPrice?: number;
+  soldFor?: number;
+  requestedSellPrice?: number;
+  targetProfitAmount?: number;
+  minimumSaleValue?: number;
+  targetTriggeredAt?: number;
+  sellReason?: StrictSellReason;
+  targetSellState?: TargetSellLifecycleState;
   sellTransactionId?: string | number;
   targetPrice?: number;
   stopPrice?: number;
@@ -379,7 +396,7 @@ export interface TradeRecord {
   initialStopPrice?: number;
   lockedInProfit?: number;
   peakProfit?: number;
-  // Profit Lock Automation
+  // Profit Lock Automation (legacy read compatibility)
   profitLockEnabled?: boolean;
   profitLockThresholdPercent?: number;
   profitLockTriggered?: boolean;

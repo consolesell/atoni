@@ -8,7 +8,7 @@ import {
 
 export interface GeneralSettings {
   defaultStake: number; // default: 1.00
-  defaultDuration: number; // default: 15
+  defaultDuration: number; // default: 45 (strict 45-59 minutes)
   defaultDurationUnit: DurationUnit; // default: 'minutes'
   defaultDirection: 'CALL' | 'PUT'; // default: 'CALL'
   defaultSymbol: string; // default: '1HZ10V'
@@ -146,7 +146,7 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   version: 4,
   general: {
     defaultStake: 1.0,
-    defaultDuration: 15,
+    defaultDuration: 45,
     defaultDurationUnit: 'minutes',
     defaultDirection: 'CALL',
     defaultSymbol: '1HZ10V',
@@ -167,26 +167,26 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
     strictDurationCompliance: true,
   },
   trailingStop: {
-    enabled: true,
+    enabled: false,
     distanceType: 'ATR',
     distanceValue: 1.5,
-    profitLockEnabled: true,
-    profitLockThresholdPercent: 50,
-    profitLockSecuredPercent: 50,
+    profitLockEnabled: false,
+    profitLockThresholdPercent: 40,
+    profitLockSecuredPercent: 0,
   },
   executionMode: 'SUPERVISED_AUTO',
   earlyExit: {
     enabled: true,
     autoExecute: true,
     profitTargetEnabled: true,
-    profitTargetPercent: 60,
-    profitProtectionEnabled: true,
-    profitLockTriggerPercent: 35,
-    profitProtectionDrawdownPercent: 40,
-    trailingStopEnabled: true,
-    reversalExitEnabled: true,
+    profitTargetPercent: 40,
+    profitProtectionEnabled: false,
+    profitLockTriggerPercent: 40,
+    profitProtectionDrawdownPercent: 0,
+    trailingStopEnabled: false,
+    reversalExitEnabled: false,
     reversalConfidenceThreshold: 72,
-    signalDeteriorationEnabled: true,
+    signalDeteriorationEnabled: false,
     maxLossExitEnabled: false,
     maxLossPercent: 50,
     timeDecayExitEnabled: false,
@@ -194,13 +194,13 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   },
   durationGovernance: {
     mode: 'ADAPTIVE_AUTO',
-    globalMinSeconds: 15,
-    globalMaxSeconds: 86400,
-    globalMinTicks: 1,
-    globalMaxTicks: 10,
-    allowedUnits: ['ticks', 'seconds', 'minutes', 'hours', 'days'],
+    globalMinSeconds: 2700,
+    globalMaxSeconds: 3540,
+    globalMinTicks: 0,
+    globalMaxTicks: 0,
+    allowedUnits: ['minutes'],
     confidenceThreshold: 50,
-    fallbackBehavior: 'SAFE_BASELINE',
+    fallbackBehavior: 'HOLD',
     recalibrationPolicy: {
       minSampleCount: 8,
       outOfSampleRatio: 0.3,

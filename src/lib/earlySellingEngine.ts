@@ -9,7 +9,22 @@ import {
 } from '../types/trading';
 import { DEFAULT_EARLY_EXIT_POLICY } from './configurationManager';
 import { isOpenTrade } from './contractLifecycle';
-import { evaluateTrailingStop } from './trailingStopEngine';
+
+export const TARGET_PROFIT_RATE = 0.40;
+
+export function calculateTargetProfitAmount(originalStake: number): number {
+  if (!Number.isFinite(originalStake) || originalStake <= 0) return 0;
+  const stakeCents = Math.round(originalStake * 100);
+  const targetCents = Math.round(stakeCents * TARGET_PROFIT_RATE);
+  return Number((targetCents / 100).toFixed(2));
+}
+
+export function calculateMinimumSaleValue(originalStake: number): number {
+  if (!Number.isFinite(originalStake) || originalStake <= 0) return 0;
+  const stakeCents = Math.round(originalStake * 100);
+  const targetCents = Math.round(stakeCents * TARGET_PROFIT_RATE);
+  return Number(((stakeCents + targetCents) / 100).toFixed(2));
+}
 
 export interface EarlySellingEvaluationInput {
   trade: TradeRecord;
@@ -30,52 +45,76 @@ export interface EarlySellingEvaluationOutput {
 }
 
 export class EarlySellingEngine {
+  /**
+   * Strict target-only +40% policy resolver: all other automated early-exit
+   * conditions (trailing stop, profit protection, reversal, deterioration,
+   * max-loss cut, time decay) remain permanently disabled.
+   */
   public resolvePolicy(
     basePolicy: EarlyExitPolicyConfig | undefined,
-    strategyVersion?: string
+    _strategyVersion?: string
   ): EarlyExitPolicyConfig {
-    const root: EarlyExitPolicyConfig = {
+    return {
       ...DEFAULT_EARLY_EXIT_POLICY,
-      ...(basePolicy || {}),
+      enabled: basePolicy?.enabled ?? true,
+      autoExecute: basePolicy?.autoExecute ?? true,
+      profitTargetEnabled: true,
+      profitTargetPercent: 40,
+      profitProtectionEnabled: false,
+      profitLockTriggerPercent: 40,
+      profitProtectionDrawdownPercent: 0,
+      trailingStopEnabled: false,
+      reversalExitEnabled: false,
+      signalDeteriorationEnabled: false,
+      maxLossExitEnabled: false,
+      timeDecayExitEnabled: false,
+      strategyOverrides: {},
     };
-    if (strategyVersion && root.strategyOverrides && root.strategyOverrides[strategyVersion]) {
-      return {
-        ...root,
-        ...root.strategyOverrides[strategyVersion],
-      };
-    }
-    return root;
   }
 
   public evaluateContract(input: EarlySellingEvaluationInput): EarlySellingEvaluationOutput {
     const now = input.now ?? Date.now();
     const policy = this.resolvePolicy(input.policy, input.trade.strategyVersion);
-    let workingTrade = { ...input.trade };
+    const workingTrade: TradeRecord = {
+      ...input.trade,
+      trailingStopEnabled: false,
+      profitLockEnabled: false,
+    };
 
     const contractId = workingTrade.contract_id ?? workingTrade.id;
     const isValidToSell = Boolean(workingTrade.isValidToSell);
+    const originalStake =
+      typeof workingTrade.amount === 'number' && Number.isFinite(workingTrade.amount) && workingTrade.amount > 0
+        ? workingTrade.amount
+        : 0;
+    const stakeCents = Math.round(originalStake * 100);
+    const targetProfitCents = Math.round(stakeCents * TARGET_PROFIT_RATE);
+    const minSaleCents = stakeCents + targetProfitCents;
+    const targetProfitAmount = Number((targetProfitCents / 100).toFixed(2));
+    const minimumSaleValue = Number((minSaleCents / 100).toFixed(2));
+
+    workingTrade.targetProfitAmount = targetProfitAmount;
+    workingTrade.minimumSaleValue = minimumSaleValue;
+
     const bidPrice =
-      typeof workingTrade.bidPrice === 'number' && Number.isFinite(workingTrade.bidPrice)
+      typeof workingTrade.bidPrice === 'number' && Number.isFinite(workingTrade.bidPrice) && workingTrade.bidPrice > 0
         ? workingTrade.bidPrice
         : null;
+    const hasLiveBrokerQuote = Boolean(workingTrade.isDerivRealTime && bidPrice !== null);
 
-    // Derive live P/L from Deriv bid/profit strictly (never fabricate)
-    const liveProfit =
-      bidPrice !== null && workingTrade.amount > 0
-        ? Number((bidPrice - workingTrade.amount).toFixed(2))
-        : typeof workingTrade.profit === 'number' && Number.isFinite(workingTrade.profit)
-        ? Number(workingTrade.profit.toFixed(2))
-        : 0;
-
+    // Live net profit strictly from authentic broker bid_price minus original purchase stake
+    const bidCents = bidPrice !== null ? Math.round(bidPrice * 100) : null;
+    const liveNetCents = hasLiveBrokerQuote && bidCents !== null ? bidCents - stakeCents : 0;
+    const liveProfit = Number((liveNetCents / 100).toFixed(2));
     const returnPercent =
-      workingTrade.amount > 0 ? Number(((liveProfit / workingTrade.amount) * 100).toFixed(2)) : 0;
+      stakeCents > 0 && hasLiveBrokerQuote
+        ? Number(((liveNetCents / stakeCents) * 100).toFixed(2))
+        : 0;
 
     const prevPeakProfit = workingTrade.peakProfit ?? 0;
     const updatedPeakProfit = Math.max(prevPeakProfit, liveProfit);
     const peakReturnPercent =
-      workingTrade.amount > 0
-        ? Number(((updatedPeakProfit / workingTrade.amount) * 100).toFixed(2))
-        : 0;
+      originalStake > 0 ? Number(((updatedPeakProfit / originalStake) * 100).toFixed(2)) : 0;
     workingTrade.peakProfit = updatedPeakProfit;
 
     const remainingSeconds =
@@ -90,17 +129,14 @@ export class EarlySellingEngine {
       policyTriggered: string | null,
       urgency: EarlyExitEvaluation['urgency']
     ): EarlySellingEvaluationOutput => {
-      const finalSell = shouldSellNow && isValidToSell && isOpenTrade(workingTrade);
+      const finalSell = Boolean(shouldSellNow && isValidToSell && hasLiveBrokerQuote && isOpenTrade(workingTrade));
       const evaluation: EarlyExitEvaluation = {
         contractId,
         symbol: workingTrade.symbol,
-        decision: finalSell ? 'SELL' : !isValidToSell && shouldSellNow ? 'MONITOR' : decision,
+        decision: finalSell ? 'SELL' : shouldSellNow ? 'MONITOR' : decision,
         shouldSellNow: finalSell,
         isValidToSell,
-        reason:
-          !isValidToSell && shouldSellNow
-            ? `${reason} (Waiting: Deriv is_valid_to_sell is false)`
-            : reason,
+        reason,
         policyTriggered,
         urgency,
         expectedPnL: liveProfit,
@@ -118,193 +154,86 @@ export class EarlySellingEngine {
       return {
         evaluation,
         updatedTrade: workingTrade,
+        profitLockTriggeredNow: false,
+        profitLockSecuredAmount: 0,
       };
     };
 
     if (!isOpenTrade(workingTrade)) {
+      if (workingTrade.result === 'SOLD' && !workingTrade.targetSellState) {
+        workingTrade.targetSellState = 'BROKER_CONFIRMED_SOLD';
+      }
       return makeResult('HOLD', false, `Contract already ${workingTrade.result}.`, null, 'LOW');
     }
 
     if (remainingSeconds !== null && remainingSeconds <= 0) {
-      return makeResult('MONITOR', false, 'Contract reached expiry window; awaiting settlement.', null, 'LOW');
+      if (workingTrade.targetSellState !== 'SELL_SUBMITTED') {
+        workingTrade.targetSellState = 'MONITORING';
+      }
+      return makeResult('MONITOR', false, 'Contract reached expiry window; awaiting broker settlement.', null, 'LOW');
     }
 
     if (!policy.enabled) {
-      return makeResult('HOLD', false, 'Early-selling policy evaluation disabled.', null, 'LOW');
+      workingTrade.targetSellState = 'MONITORING';
+      return makeResult('HOLD', false, 'Target-only +40% auto-sell monitoring disabled.', null, 'LOW');
     }
 
-    // Evaluate Trailing Stop state cleanly if enabled on this trade
-    let tslTriggered = false;
-    let tslReason: string | undefined;
-    let profitLockTriggeredNow = false;
-    let profitLockSecuredAmount = 0;
-
-    if (
-      policy.trailingStopEnabled &&
-      workingTrade.trailingStopEnabled &&
-      typeof input.currentSpot === 'number' &&
-      input.currentSpot > 0
-    ) {
-      const tslEval = evaluateTrailingStop(workingTrade, input.currentSpot, input.decimals ?? 3);
-      workingTrade = {
-        ...tslEval.updatedTrade,
-        peakProfit: Math.max(tslEval.updatedTrade.peakProfit ?? 0, updatedPeakProfit),
-      };
-      tslTriggered = tslEval.isTriggered;
-      tslReason = tslEval.triggerReason;
-      profitLockTriggeredNow = Boolean(tslEval.profitLockTriggeredNow);
-      profitLockSecuredAmount = tslEval.profitLockSecuredAmount ?? 0;
+    if (stakeCents <= 0) {
+      workingTrade.targetSellState = 'MONITORING';
+      return makeResult('MONITOR', false, 'Invalid contract stake; cannot evaluate +40% profit target.', null, 'LOW');
     }
 
-    if (!isValidToSell) {
-      const res = makeResult(
+    if (!hasLiveBrokerQuote || bidCents === null || bidPrice === null) {
+      if (workingTrade.targetSellState !== 'SELL_SUBMITTED') {
+        workingTrade.targetSellState = 'MONITORING';
+      }
+      return makeResult(
         'MONITOR',
         false,
-        `Monitoring contract ($${liveProfit >= 0 ? '+' : ''}${liveProfit.toFixed(2)}); Deriv is_valid_to_sell is false.`,
+        `Monitoring contract for +40% target ($${targetProfitAmount.toFixed(2)} net / $${minimumSaleValue.toFixed(2)} min sale); awaiting live Deriv bid quote.`,
         null,
         'LOW'
       );
-      res.profitLockTriggeredNow = profitLockTriggeredNow;
-      res.profitLockSecuredAmount = profitLockSecuredAmount;
-      return res;
     }
 
-    // 1. Trailing Stop Exit (highest priority when ratcheted stop is breached)
-    if (tslTriggered) {
-      const res = makeResult(
-        'SELL',
-        true,
-        tslReason || 'Trailing stop threshold breached.',
-        'TRAILING_STOP',
-        'HIGH'
-      );
-      res.profitLockTriggeredNow = profitLockTriggeredNow;
-      res.profitLockSecuredAmount = profitLockSecuredAmount;
-      return res;
-    }
+    const targetReached = liveNetCents >= targetProfitCents && bidCents >= minSaleCents;
+    if (targetReached) {
+      workingTrade.targetTriggeredAt = workingTrade.targetTriggeredAt ?? now;
+      workingTrade.requestedSellPrice = minimumSaleValue;
 
-    // 2. Profit Target Capture
-    if (policy.profitTargetEnabled && returnPercent >= policy.profitTargetPercent && liveProfit > 0) {
-      return makeResult(
-        'SELL',
-        true,
-        `Profit target achieved (+${returnPercent.toFixed(1)}% >= +${policy.profitTargetPercent}%).`,
-        'PROFIT_TARGET',
-        'HIGH'
-      );
-    }
-
-    // 3. Profit Protection (lock in peak gain when profit pulls back past allowable drawdown)
-    if (
-      policy.profitProtectionEnabled &&
-      peakReturnPercent >= policy.profitLockTriggerPercent
-    ) {
-      const floorReturnPercent =
-        peakReturnPercent * (1 - policy.profitProtectionDrawdownPercent / 100);
-      if (returnPercent <= floorReturnPercent && returnPercent > 0) {
-        return makeResult(
-          'SELL',
-          true,
-          `Profit protection triggered: return dropped from peak +${peakReturnPercent.toFixed(1)}% to +${returnPercent.toFixed(1)}% (floor +${floorReturnPercent.toFixed(1)}%).`,
-          'PROFIT_PROTECTION',
-          'HIGH'
-        );
-      }
-      if (returnPercent > 0) {
-        return makeResult(
-          'PROTECT',
-          false,
-          `Profit protection armed (peak +${peakReturnPercent.toFixed(1)}%, floor +${floorReturnPercent.toFixed(1)}%, live +${returnPercent.toFixed(1)}%).`,
-          'PROFIT_PROTECTION_ARMED',
-          'MEDIUM'
-        );
-      }
-    }
-
-    // 4. Max Loss / Early Cut Protection
-    if (policy.maxLossExitEnabled && returnPercent <= -Math.abs(policy.maxLossPercent)) {
-      return makeResult(
-        'SELL',
-        true,
-        `Max loss cut triggered (${returnPercent.toFixed(1)}% <= -${Math.abs(policy.maxLossPercent)}%).`,
-        'MAX_LOSS_CUT',
-        'CRITICAL'
-      );
-    }
-
-    // 5. Reversal Risk & Signal Deterioration
-    const isCall =
-      workingTrade.decision.includes('BUY') || workingTrade.decision.includes('CALL');
-    const enoughTimeLeft = remainingSeconds === null || remainingSeconds >= policy.minRemainingSeconds;
-
-    if (enoughTimeLeft && (policy.reversalExitEnabled || policy.signalDeteriorationEnabled)) {
-      const aiOppose =
-        input.aiPrediction &&
-        input.aiPrediction.recommendation !== 'HOLD' &&
-        ((isCall && input.aiPrediction.recommendation === 'SELL') ||
-          (!isCall && input.aiPrediction.recommendation === 'BUY')) &&
-        input.aiPrediction.confidence_score >= policy.reversalConfidenceThreshold;
-
-      const rsi = input.indicators?.rsiNow;
-      const ma14 = input.indicators?.ma14Now;
-      const ma50 = input.indicators?.ma50Now;
-      const maOppose =
-        typeof ma14 === 'number' &&
-        typeof ma50 === 'number' &&
-        ((isCall && ma14 < ma50 * 0.999) || (!isCall && ma14 > ma50 * 1.001));
-      const rsiExtremeOppose =
-        typeof rsi === 'number' && ((isCall && rsi > 76) || (!isCall && rsi < 24));
-
-      if (policy.reversalExitEnabled && aiOppose && (maOppose || liveProfit < 0)) {
-        return makeResult(
-          'SELL',
-          true,
-          `Reversal risk exit: ${input.aiPrediction?.recommendation} signal (${input.aiPrediction?.confidence_score}% conf) opposes open ${isCall ? 'CALL' : 'PUT'} with structural MA shift.`,
-          'REVERSAL_RISK',
-          'HIGH'
-        );
-      }
-
-      if (policy.signalDeteriorationEnabled && maOppose && rsiExtremeOppose) {
-        if (liveProfit > 0) {
-          return makeResult(
-            'SELL',
-            true,
-            `Signal deterioration: locking +$${liveProfit.toFixed(2)} before adverse RSI (${rsi?.toFixed(1)}) & MA reversal.`,
-            'SIGNAL_DETERIORATION',
-            'MEDIUM'
-          );
+      if (!isValidToSell) {
+        if (workingTrade.targetSellState !== 'SELL_SUBMITTED') {
+          workingTrade.targetSellState = 'MONITORING';
         }
         return makeResult(
-          'PROTECT',
+          'MONITOR',
           false,
-          `Signal weakening against position (RSI ${rsi?.toFixed(1)}, MA shift). Watching for exit.`,
-          'SIGNAL_DETERIORATION_WATCH',
-          'MEDIUM'
+          `+40% target reached (+$${liveProfit.toFixed(2)}, bid $${bidPrice.toFixed(2)} >= $${minimumSaleValue.toFixed(2)}), waiting for Deriv is_valid_to_sell confirmation.`,
+          'TARGET_40_PERCENT_WAITING_VALID_TO_SELL',
+          'HIGH'
         );
       }
-    }
 
-    // 6. Time-Decay Exit (optional)
-    if (
-      policy.timeDecayExitEnabled &&
-      remainingSeconds !== null &&
-      remainingSeconds <= policy.minRemainingSeconds &&
-      liveProfit > 0
-    ) {
+      if (workingTrade.targetSellState !== 'SELL_SUBMITTED') {
+        workingTrade.targetSellState = 'TARGET_REACHED';
+      }
       return makeResult(
         'SELL',
         true,
-        `Time-decay protection: securing +$${liveProfit.toFixed(2)} with ${remainingSeconds}s remaining.`,
-        'TIME_DECAY',
-        'MEDIUM'
+        `+40% profit target achieved: live net +$${liveProfit.toFixed(2)} >= +$${targetProfitAmount.toFixed(2)} (bid $${bidPrice.toFixed(2)} >= min sale $${minimumSaleValue.toFixed(2)}).`,
+        'TARGET_40_PERCENT',
+        'HIGH'
       );
+    }
+
+    if (workingTrade.targetSellState !== 'SELL_SUBMITTED' && workingTrade.targetSellState !== 'BROKER_CONFIRMED_SOLD') {
+      workingTrade.targetSellState = 'MONITORING';
     }
 
     return makeResult(
       'HOLD',
       false,
-      `Holding position (${liveProfit >= 0 ? '+' : ''}$${liveProfit.toFixed(2)}, ${returnPercent >= 0 ? '+' : ''}${returnPercent.toFixed(1)}%).`,
+      `Monitoring for +40% target (+$${targetProfitAmount.toFixed(2)} / $${minimumSaleValue.toFixed(2)}): live ${liveProfit >= 0 ? '+' : ''}$${liveProfit.toFixed(2)} (${returnPercent >= 0 ? '+' : ''}${returnPercent.toFixed(1)}%).`,
       null,
       'LOW'
     );

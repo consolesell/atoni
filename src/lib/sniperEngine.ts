@@ -88,7 +88,7 @@ export function evaluateSniperConfluence(
       takeProfitPrice: currentPrice * 1.002,
       stopLossPrice: currentPrice * 0.999,
       riskRewardRatio: 2.0,
-      recommendedDuration: PRESET_DURATIONS[5], // 30s
+      recommendedDuration: PRESET_DURATIONS[0], // 45m minimum strict duration
       sniperTriggerArmed: false,
       triggerCondition: 'Awaiting sufficient candle synchronization',
       summaryReason: 'Initializing indicators and order stream...',

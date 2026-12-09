@@ -9,6 +9,14 @@ import { sound } from '../lib/soundEngine';
 import { voice, AGENT_PERSONAS, AgentVoicePersonaId } from '../lib/voiceEngine';
 import { derivWS } from '../lib/derivWS';
 import { configurationManager, DEFAULT_EARLY_EXIT_POLICY } from '../lib/configurationManager';
+import {
+  DEFAULT_DURATION_GOVERNANCE,
+  STRICT_DEFAULT_DURATION_MINUTES,
+  STRICT_MAX_DURATION_MINUTES,
+  STRICT_MAX_DURATION_SECONDS,
+  STRICT_MIN_DURATION_MINUTES,
+  STRICT_MIN_DURATION_SECONDS,
+} from '../lib/adaptiveDurationEngine';
 import { firebaseSyncManager } from '../lib/firebaseSyncManager';
 import { auth } from '../lib/firebase';
 import { setHapticsConfig } from '../lib/haptics';
@@ -39,33 +47,91 @@ function mergeDurationGovernance(
   base: DurationGovernancePolicy,
   incoming?: Partial<DurationGovernancePolicy> | null
 ): DurationGovernancePolicy {
-  if (!incoming) return { ...base };
-  return {
+  const merged = {
     ...base,
-    ...incoming,
+    ...(incoming || {}),
     recalibrationPolicy: {
       ...base.recalibrationPolicy,
-      ...(incoming.recalibrationPolicy || {}),
+      ...(incoming?.recalibrationPolicy || {}),
     },
     perSymbolBounds: {
       ...(base.perSymbolBounds || {}),
-      ...(incoming.perSymbolBounds || {}),
+      ...(incoming?.perSymbolBounds || {}),
     },
     perStrategyBounds: {
       ...(base.perStrategyBounds || {}),
-      ...(incoming.perStrategyBounds || {}),
+      ...(incoming?.perStrategyBounds || {}),
     },
+  };
+  return {
+    ...merged,
+    globalMinSeconds: STRICT_MIN_DURATION_SECONDS,
+    globalMaxSeconds: STRICT_MAX_DURATION_SECONDS,
+    globalMinTicks: 0,
+    globalMaxTicks: 0,
+    allowedUnits: ['minutes'],
+    fallbackBehavior: 'HOLD',
+  };
+}
+
+function sanitizeTerminalSettings(raw: TerminalSettings): TerminalSettings {
+  const rawDur = Number(raw.general?.defaultDuration);
+  const validDur =
+    Number.isInteger(rawDur) &&
+    rawDur >= STRICT_MIN_DURATION_MINUTES &&
+    rawDur <= STRICT_MAX_DURATION_MINUTES
+      ? rawDur
+      : STRICT_DEFAULT_DURATION_MINUTES;
+
+  return {
+    ...raw,
+    general: {
+      ...raw.general,
+      defaultDuration: validDur,
+      defaultDurationUnit: 'minutes',
+    },
+    risk: {
+      ...raw.risk,
+      strictDurationCompliance: true,
+    },
+    trailingStop: {
+      ...raw.trailingStop,
+      enabled: false,
+      profitLockEnabled: false,
+      profitLockThresholdPercent: 40,
+      profitLockSecuredPercent: 0,
+    },
+    earlyExit: {
+      ...DEFAULT_EARLY_EXIT_POLICY,
+      enabled: raw.earlyExit?.enabled ?? true,
+      autoExecute: raw.earlyExit?.autoExecute ?? true,
+      profitTargetEnabled: true,
+      profitTargetPercent: 40,
+      profitProtectionEnabled: false,
+      profitLockTriggerPercent: 40,
+      profitProtectionDrawdownPercent: 0,
+      trailingStopEnabled: false,
+      reversalExitEnabled: false,
+      signalDeteriorationEnabled: false,
+      maxLossExitEnabled: false,
+      timeDecayExitEnabled: false,
+      strategyOverrides: {},
+    },
+    durationGovernance: mergeDurationGovernance(
+      DEFAULT_DURATION_GOVERNANCE,
+      raw.durationGovernance
+    ),
   };
 }
 
 function loadStoredSettings(): TerminalSettings {
-  if (typeof window === 'undefined') return DEFAULT_TERMINAL_SETTINGS;
+  if (typeof window === 'undefined') return sanitizeTerminalSettings(DEFAULT_TERMINAL_SETTINGS);
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_TERMINAL_SETTINGS;
+    if (!raw) return sanitizeTerminalSettings(DEFAULT_TERMINAL_SETTINGS);
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') {
-      return {
+      return sanitizeTerminalSettings({
         ...DEFAULT_TERMINAL_SETTINGS,
         ...parsed,
         general: { ...DEFAULT_TERMINAL_SETTINGS.general, ...(parsed.general || {}) },
@@ -89,12 +155,12 @@ function loadStoredSettings(): TerminalSettings {
             ...(parsed.asire?.weights || {}),
           },
         },
-      };
+      });
     }
   } catch (e) {
     console.warn('Failed parsing stored terminal settings, falling back to defaults:', e);
   }
-  return DEFAULT_TERMINAL_SETTINGS;
+  return sanitizeTerminalSettings(DEFAULT_TERMINAL_SETTINGS);
 }
 
 export const TerminalSettingsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -165,19 +231,23 @@ export const TerminalSettingsProvider: React.FC<{ children: React.ReactNode }> =
   }, [settings]);
 
   const updateSettings = useCallback((updates: Partial<TerminalSettings>) => {
-    setSettings((prev) => ({
-      ...prev,
-      ...updates,
-      updatedAt: new Date().toISOString(),
-    }));
+    setSettings((prev) =>
+      sanitizeTerminalSettings({
+        ...prev,
+        ...updates,
+        updatedAt: new Date().toISOString(),
+      })
+    );
   }, []);
 
   const updateGeneral = useCallback((updates: Partial<TerminalSettings['general']>) => {
-    setSettings((prev) => ({
-      ...prev,
-      general: { ...prev.general, ...updates },
-      updatedAt: new Date().toISOString(),
-    }));
+    setSettings((prev) =>
+      sanitizeTerminalSettings({
+        ...prev,
+        general: { ...prev.general, ...updates },
+        updatedAt: new Date().toISOString(),
+      })
+    );
   }, []);
 
   const updateRisk = useCallback((updates: Partial<TerminalSettings['risk']>) => {
@@ -189,11 +259,13 @@ export const TerminalSettingsProvider: React.FC<{ children: React.ReactNode }> =
   }, []);
 
   const updateTrailingStop = useCallback((updates: Partial<TerminalSettings['trailingStop']>) => {
-    setSettings((prev) => ({
-      ...prev,
-      trailingStop: { ...prev.trailingStop, ...updates },
-      updatedAt: new Date().toISOString(),
-    }));
+    setSettings((prev) =>
+      sanitizeTerminalSettings({
+        ...prev,
+        trailingStop: { ...prev.trailingStop, ...updates },
+        updatedAt: new Date().toISOString(),
+      })
+    );
   }, []);
 
   const updateIndicators = useCallback((updates: Partial<TerminalSettings['indicators']>) => {
@@ -291,23 +363,25 @@ export const TerminalSettingsProvider: React.FC<{ children: React.ReactNode }> =
       if (!parsed || typeof parsed !== 'object') {
         return { success: false, error: 'Parsed JSON is not an object.' };
       }
-      setSettings((prev) => ({
-        ...prev,
-        ...parsed,
-        general: { ...prev.general, ...(parsed.general || {}) },
-        risk: { ...prev.risk, ...(parsed.risk || {}) },
-        trailingStop: { ...prev.trailingStop, ...(parsed.trailingStop || {}) },
-        indicators: { ...prev.indicators, ...(parsed.indicators || {}) },
-        ai: { ...prev.ai, ...(parsed.ai || {}) },
-        audio: { ...prev.audio, ...(parsed.audio || {}) },
-        connection: { ...prev.connection, ...(parsed.connection || {}) },
-        interface: { ...prev.interface, ...(parsed.interface || {}) },
-        durationGovernance: mergeDurationGovernance(
-          prev.durationGovernance || DEFAULT_TERMINAL_SETTINGS.durationGovernance!,
-          parsed.durationGovernance
-        ),
-        updatedAt: new Date().toISOString(),
-      }));
+      setSettings((prev) =>
+        sanitizeTerminalSettings({
+          ...prev,
+          ...parsed,
+          general: { ...prev.general, ...(parsed.general || {}) },
+          risk: { ...prev.risk, ...(parsed.risk || {}) },
+          trailingStop: { ...prev.trailingStop, ...(parsed.trailingStop || {}) },
+          indicators: { ...prev.indicators, ...(parsed.indicators || {}) },
+          ai: { ...prev.ai, ...(parsed.ai || {}) },
+          audio: { ...prev.audio, ...(parsed.audio || {}) },
+          connection: { ...prev.connection, ...(parsed.connection || {}) },
+          interface: { ...prev.interface, ...(parsed.interface || {}) },
+          durationGovernance: mergeDurationGovernance(
+            prev.durationGovernance || DEFAULT_TERMINAL_SETTINGS.durationGovernance!,
+            parsed.durationGovernance
+          ),
+          updatedAt: new Date().toISOString(),
+        })
+      );
       sound.play('win');
       return { success: true };
     } catch (err: any) {

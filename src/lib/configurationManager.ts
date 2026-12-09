@@ -21,7 +21,15 @@ import {
 } from '../types/trading';
 import { sanitizeForPersistence } from './securitySanitizer';
 import { calculateDynamicStake } from './riskEngine';
-import { DEFAULT_DURATION_GOVERNANCE } from './adaptiveDurationEngine';
+import {
+  acde,
+  DEFAULT_DURATION_GOVERNANCE,
+  STRICT_DEFAULT_DURATION_MINUTES,
+  STRICT_MAX_DURATION_MINUTES,
+  STRICT_MAX_DURATION_SECONDS,
+  STRICT_MIN_DURATION_MINUTES,
+  STRICT_MIN_DURATION_SECONDS,
+} from './adaptiveDurationEngine';
 
 const UNIFIED_CONFIG_STORAGE_KEY = 'sbatomic_unified_config_v1';
 const LEGACY_SETTINGS_KEY = 'terminal_settings_v4';
@@ -32,14 +40,14 @@ export const DEFAULT_EARLY_EXIT_POLICY: EarlyExitPolicyConfig = {
   enabled: true,
   autoExecute: true,
   profitTargetEnabled: true,
-  profitTargetPercent: 60,
-  profitProtectionEnabled: true,
-  profitLockTriggerPercent: 35,
-  profitProtectionDrawdownPercent: 40,
-  trailingStopEnabled: true,
-  reversalExitEnabled: true,
+  profitTargetPercent: 40,
+  profitProtectionEnabled: false,
+  profitLockTriggerPercent: 40,
+  profitProtectionDrawdownPercent: 0,
+  trailingStopEnabled: false,
+  reversalExitEnabled: false,
   reversalConfidenceThreshold: 72,
-  signalDeteriorationEnabled: true,
+  signalDeteriorationEnabled: false,
   maxLossExitEnabled: false,
   maxLossPercent: 50,
   timeDecayExitEnabled: false,
@@ -303,9 +311,21 @@ export class ConfigurationManager {
   private normalizeSnapshot(raw: UnifiedConfigurationSnapshot): UnifiedConfigurationSnapshot {
     const clamp = (val: number, min: number, max: number) =>
       Number.isFinite(val) ? Math.min(max, Math.max(min, val)) : min;
+    const rawDefaultDur = Number(raw.general?.defaultDuration);
+    const normalizedDefaultDur =
+      Number.isInteger(rawDefaultDur) &&
+      rawDefaultDur >= STRICT_MIN_DURATION_MINUTES &&
+      rawDefaultDur <= STRICT_MAX_DURATION_MINUTES
+        ? rawDefaultDur
+        : STRICT_DEFAULT_DURATION_MINUTES;
 
     return {
       ...raw,
+      general: {
+        ...raw.general,
+        defaultDuration: normalizedDefaultDur,
+        defaultDurationUnit: 'minutes',
+      },
       risk: {
         ...raw.risk,
         fixedStake: clamp(raw.risk.fixedStake, 0.35, 10000),
@@ -317,6 +337,7 @@ export class ConfigurationManager {
         maxSessionDrawdownPercent: clamp(raw.risk.maxSessionDrawdownPercent, 1, 50),
         maxOpenExposure: clamp(raw.risk.maxOpenExposure, 0.35, 50000),
         maxConcurrentContracts: Math.round(clamp(raw.risk.maxConcurrentContracts, 1, 20)),
+        strictDurationCompliance: true,
       },
       consensus: {
         ...raw.consensus,
@@ -325,24 +346,48 @@ export class ConfigurationManager {
       },
       earlyExit: {
         ...DEFAULT_EARLY_EXIT_POLICY,
-        ...(raw.earlyExit || {}),
-        profitTargetPercent: clamp(raw.earlyExit?.profitTargetPercent ?? 60, 5, 200),
-        profitLockTriggerPercent: clamp(raw.earlyExit?.profitLockTriggerPercent ?? 35, 5, 150),
-        profitProtectionDrawdownPercent: clamp(
-          raw.earlyExit?.profitProtectionDrawdownPercent ?? 40,
-          10,
-          90
-        ),
-        maxLossPercent: clamp(raw.earlyExit?.maxLossPercent ?? 50, 10, 95),
-        minRemainingSeconds: Math.round(clamp(raw.earlyExit?.minRemainingSeconds ?? 20, 0, 300)),
+        enabled: raw.earlyExit?.enabled ?? true,
+        autoExecute: raw.earlyExit?.autoExecute ?? true,
+        profitTargetEnabled: true,
+        profitTargetPercent: 40,
+        profitProtectionEnabled: false,
+        profitLockTriggerPercent: 40,
+        profitProtectionDrawdownPercent: 0,
+        trailingStopEnabled: false,
+        reversalExitEnabled: false,
+        signalDeteriorationEnabled: false,
+        maxLossExitEnabled: false,
+        timeDecayExitEnabled: false,
+        strategyOverrides: {},
+      },
+      trailingStop: {
+        ...raw.trailingStop,
+        enabled: false,
+        profitLockEnabled: false,
+        profitLockThresholdPercent: 40,
+        profitLockSecuredPercent: 0,
       },
       durationGovernance: {
         ...DEFAULT_DURATION_GOVERNANCE,
         ...(raw.durationGovernance || {}),
-        globalMinSeconds: Math.round(clamp(raw.durationGovernance?.globalMinSeconds ?? 15, 15, 3600)),
-        globalMaxSeconds: Math.round(clamp(raw.durationGovernance?.globalMaxSeconds ?? 86400, 60, 365 * 86400)),
-        globalMinTicks: Math.round(clamp(raw.durationGovernance?.globalMinTicks ?? 1, 1, 10)),
-        globalMaxTicks: Math.round(clamp(raw.durationGovernance?.globalMaxTicks ?? 10, 1, 10)),
+        globalMinSeconds: Math.round(
+          clamp(
+            raw.durationGovernance?.globalMinSeconds ?? STRICT_MIN_DURATION_SECONDS,
+            STRICT_MIN_DURATION_SECONDS,
+            STRICT_MAX_DURATION_SECONDS
+          )
+        ),
+        globalMaxSeconds: Math.round(
+          clamp(
+            raw.durationGovernance?.globalMaxSeconds ?? STRICT_MAX_DURATION_SECONDS,
+            STRICT_MIN_DURATION_SECONDS,
+            STRICT_MAX_DURATION_SECONDS
+          )
+        ),
+        globalMinTicks: 0,
+        globalMaxTicks: 0,
+        allowedUnits: ['minutes'],
+        fallbackBehavior: 'HOLD',
         confidenceThreshold: Math.round(clamp(raw.durationGovernance?.confidenceThreshold ?? 50, 20, 95)),
       },
       asire: {

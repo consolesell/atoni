@@ -24,7 +24,11 @@ import { portfolioReconciler } from './lib/portfolioReconciler';
 import { tradeReadinessGuard } from './lib/readinessGuard';
 import { autonomyManager } from './lib/autonomyManager';
 import { executionController } from './lib/executionController';
-import { earlySellingEngine } from './lib/earlySellingEngine';
+import {
+  calculateMinimumSaleValue,
+  calculateTargetProfitAmount,
+  earlySellingEngine,
+} from './lib/earlySellingEngine';
 import { intelligenceManager } from './lib/intelligenceManager';
 import { symbolIntelligenceEngine, SymbolFeedInput } from './lib/symbolIntelligenceEngine';
 import { aiActionRegistry } from './lib/aiActionRegistry';
@@ -61,7 +65,14 @@ import { sound } from './lib/soundEngine';
 import { voice } from './lib/voiceEngine';
 import { notifyHostReady, hostHaptic, hostKeepScreenOn, hostToast, hostSpeak } from './lib/nativeHost';
 import { calculateCoreRiskMetrics, calculateDynamicStake } from './lib/riskEngine';
-import { acde, formatDurationLabel, normalizeDurationUnit } from './lib/adaptiveDurationEngine';
+import {
+  acde,
+  formatDurationLabel,
+  normalizeDurationUnit,
+  STRICT_DEFAULT_DURATION_MINUTES,
+  STRICT_MAX_DURATION_MINUTES,
+  STRICT_MIN_DURATION_MINUTES,
+} from './lib/adaptiveDurationEngine';
 import { detectPattern, recordPatternOutcome } from './lib/adaptivePatternEngine';
 import {
   calculateTrailingDistance,
@@ -195,8 +206,15 @@ export default function App() {
   // Trade Execution Deck State
   const [stake, setStake] = useState<number>(() => settings.general.defaultStake ?? 1.0);
   const [sizingMode, setSizingMode] = useState<PositionSizingMode>(() => settings.risk.sizingMode ?? 'KELLY_HALF');
-  const [duration, setDuration] = useState<number>(() => settings.general.defaultDuration ?? 15);
-  const [durationUnit, setDurationUnit] = useState<TradeDurationUnit>(() => settings.general.defaultDurationUnit ?? 'minutes');
+  const [duration, setDuration] = useState<number>(() => {
+    const raw = Number(settings.general.defaultDuration);
+    return Number.isInteger(raw) &&
+      raw >= STRICT_MIN_DURATION_MINUTES &&
+      raw <= STRICT_MAX_DURATION_MINUTES
+      ? raw
+      : STRICT_DEFAULT_DURATION_MINUTES;
+  });
+  const [durationUnit, setDurationUnit] = useState<TradeDurationUnit>(() => 'minutes');
   const [direction, setDirection] = useState<'CALL' | 'PUT'>(() => settings.general.defaultDirection ?? 'CALL');
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
   const isExecutingRef = useRef<boolean>(false);
@@ -463,32 +481,25 @@ export default function App() {
   const [isAlertsModalOpen, setIsAlertsModalOpen] = useState<boolean>(false);
   const [isRefreshingBalance, setIsRefreshingBalance] = useState<boolean>(false);
   const [trailingStopConfig, setTrailingStopConfig] = useState<TrailingStopConfig>(() => ({
-    enabled: settings.trailingStop.enabled,
+    enabled: false,
     distanceType: settings.trailingStop.distanceType,
     distanceValue: settings.trailingStop.distanceValue,
-    profitLockEnabled: settings.trailingStop.profitLockEnabled,
-    profitLockThresholdPercent: settings.trailingStop.profitLockThresholdPercent,
-    profitLockSecuredPercent: settings.trailingStop.profitLockSecuredPercent,
+    profitLockEnabled: false,
+    profitLockThresholdPercent: 40,
+    profitLockSecuredPercent: 0,
   }));
 
-  // Synchronize trailingStopConfig with settings.trailingStop
+  // Keep trailingStopConfig locked disabled under strict target-only +40% exit policy
   useEffect(() => {
     setTrailingStopConfig({
-      enabled: settings.trailingStop.enabled,
+      enabled: false,
       distanceType: settings.trailingStop.distanceType,
       distanceValue: settings.trailingStop.distanceValue,
-      profitLockEnabled: settings.trailingStop.profitLockEnabled,
-      profitLockThresholdPercent: settings.trailingStop.profitLockThresholdPercent,
-      profitLockSecuredPercent: settings.trailingStop.profitLockSecuredPercent,
+      profitLockEnabled: false,
+      profitLockThresholdPercent: 40,
+      profitLockSecuredPercent: 0,
     });
-  }, [
-    settings.trailingStop.enabled,
-    settings.trailingStop.distanceType,
-    settings.trailingStop.distanceValue,
-    settings.trailingStop.profitLockEnabled,
-    settings.trailingStop.profitLockThresholdPercent,
-    settings.trailingStop.profitLockSecuredPercent,
-  ]);
+  }, [settings.trailingStop.distanceType, settings.trailingStop.distanceValue]);
 
   // Synchronize bot risk & AI parameters whenever settings update
   useEffect(() => {
@@ -1161,6 +1172,18 @@ export default function App() {
       (activeTrade.requestedDurationUnit ?? activeTrade.durationUnit ?? 'minutes') as TradeDurationUnit
     );
 
+    const targetAmt = activeTrade.targetProfitAmount ?? calculateTargetProfitAmount(activeTrade.amount);
+    const minSaleVal = activeTrade.minimumSaleValue ?? calculateMinimumSaleValue(activeTrade.amount);
+    const resolvedSellReason =
+      activeTrade.sellReason ??
+      (isSoldEarly
+        ? (activeTrade.earlyExitPolicyTriggered === 'TARGET_40_PERCENT' ||
+          (typeof poc.sell_price === 'number' && poc.sell_price >= minSaleVal - 0.001) ||
+          (typeof activeTrade.requestedSellPrice === 'number' && activeTrade.requestedSellPrice >= minSaleVal - 0.001)
+            ? 'TARGET_40_PERCENT'
+            : 'MANUAL')
+        : 'BROKER_EXPIRY');
+
     const settled: TradeRecord = mergeTradeRecords(activeTrade, {
       id: contractId,
       contract_id: poc.contract_id ?? activeTrade.contract_id ?? contractId,
@@ -1173,10 +1196,19 @@ export default function App() {
       exitPrice,
       exitSpot: exitPrice,
       sellPrice: typeof poc.sell_price === 'number' ? poc.sell_price : activeTrade.sellPrice,
+      soldFor: typeof poc.sell_price === 'number' ? poc.sell_price : activeTrade.soldFor,
+      targetProfitAmount: targetAmt,
+      minimumSaleValue: minSaleVal,
+      targetTriggeredAt: activeTrade.targetTriggeredAt,
+      requestedSellPrice: activeTrade.requestedSellPrice,
+      sellReason: resolvedSellReason,
+      targetSellState: isSoldEarly ? 'BROKER_CONFIRMED_SOLD' : activeTrade.targetSellState,
       exitReason:
         poc.exit_reason ||
         (isSoldEarly
-          ? 'Sold at Deriv Market Bid'
+          ? resolvedSellReason === 'TARGET_40_PERCENT'
+            ? `+40% Target Auto-Sold (Net +$${profit.toFixed(2)})`
+            : 'Manual Early Exit (Broker Confirmed)'
           : won
           ? 'Deriv Expiry Win'
           : 'Deriv Expiry Loss'),
@@ -1187,6 +1219,8 @@ export default function App() {
       earlyExited: isSoldEarly,
       requestedDuration: activeTrade.requestedDuration ?? activeTrade.duration,
       requestedDurationUnit: activeTrade.requestedDurationUnit ?? activeTrade.durationUnit,
+      brokerConfirmedDuration: activeTrade.brokerConfirmedDuration ?? activeTrade.requestedDuration ?? activeTrade.duration,
+      brokerConfirmedDurationUnit: activeTrade.brokerConfirmedDurationUnit ?? 'minutes',
       brokerConfirmedStartMs: activeTrade.brokerConfirmedStartMs,
       brokerConfirmedExpiryMs: activeTrade.brokerConfirmedExpiryMs,
       chartTimeframeSeconds: activeTrade.chartTimeframeSeconds,
@@ -1544,6 +1578,12 @@ export default function App() {
               bidPrice: typeof poc.bid_price === 'number' ? poc.bid_price : trade.bidPrice,
               currentSpot: typeof poc.current_spot === 'number' ? poc.current_spot : trade.currentSpot,
               barrier: poc.barrier ?? trade.barrier,
+              targetProfitAmount:
+                trade.targetProfitAmount ??
+                calculateTargetProfitAmount(typeof poc.buy_price === 'number' ? poc.buy_price : trade.amount),
+              minimumSaleValue:
+                trade.minimumSaleValue ??
+                calculateMinimumSaleValue(typeof poc.buy_price === 'number' ? poc.buy_price : trade.amount),
               isDerivRealTime: true,
               isValidToSell:
                 poc.is_sold !== 1 && (poc.is_valid_to_sell === 1 || poc.is_valid_to_sell === true),
@@ -1561,10 +1601,11 @@ export default function App() {
                 return trade;
               }
               matched = true;
+              const nextAmt = typeof poc.buy_price === 'number' ? Number(poc.buy_price.toFixed(2)) : trade.amount;
               return {
                 ...trade,
                 contract_id: poc.contract_id,
-                amount: typeof poc.buy_price === 'number' ? Number(poc.buy_price.toFixed(2)) : trade.amount,
+                amount: nextAmt,
                 payout: typeof poc.payout === 'number' ? Number(poc.payout.toFixed(2)) : trade.payout,
                 profit: typeof poc.profit === 'number' ? Number(poc.profit.toFixed(2)) : trade.profit,
                 profitPercentage:
@@ -1574,6 +1615,8 @@ export default function App() {
                 bidPrice: typeof poc.bid_price === 'number' ? poc.bid_price : trade.bidPrice,
                 currentSpot: typeof poc.current_spot === 'number' ? poc.current_spot : trade.currentSpot,
                 barrier: poc.barrier ?? trade.barrier,
+                targetProfitAmount: trade.targetProfitAmount ?? calculateTargetProfitAmount(nextAmt),
+                minimumSaleValue: trade.minimumSaleValue ?? calculateMinimumSaleValue(nextAmt),
                 isDerivRealTime: true,
                 isValidToSell:
                   poc.is_sold !== 1 && (poc.is_valid_to_sell === 1 || poc.is_valid_to_sell === true),
@@ -1693,6 +1736,18 @@ export default function App() {
         if (sellContractId) {
           closingContractIdsRef.current.delete(sellContractId);
           tslSellRequestedRef.current.delete(sellContractId);
+          openTradesRef.current = openTradesRef.current.map((t) =>
+            contractIdsMatch(t.contract_id ?? t.id, sellContractId)
+              ? { ...t, targetSellState: 'MONITORING', lastUpdatedAt: Date.now() }
+              : t
+          );
+          setOpenTrades((prev) =>
+            prev.map((t) =>
+              contractIdsMatch(t.contract_id ?? t.id, sellContractId)
+                ? { ...t, targetSellState: 'MONITORING', lastUpdatedAt: Date.now() }
+                : t
+            )
+          );
         }
         sound.play('alert');
         addLogRef.current?.(
@@ -1837,8 +1892,25 @@ export default function App() {
   ]);
 
   const handleDurationChange = useCallback((nextDuration: number, nextUnit?: TradeDurationUnit) => {
+    const normalizedUnit = nextUnit ? normalizeDurationUnit(nextUnit) : 'minutes';
+    if (normalizedUnit !== 'minutes') {
+      const msg = `Duration unit "${String(nextUnit)}" rejected: strict policy requires whole minutes ("m") only.`;
+      hostToast(msg);
+      addLogRef.current?.(`🛑 [DURATION REJECTED] ${msg}`, 'warn');
+      return;
+    }
+    if (
+      !Number.isInteger(nextDuration) ||
+      nextDuration < STRICT_MIN_DURATION_MINUTES ||
+      nextDuration > STRICT_MAX_DURATION_MINUTES
+    ) {
+      const msg = `Duration ${nextDuration}m rejected: allowed contract range is strictly ${STRICT_MIN_DURATION_MINUTES}–${STRICT_MAX_DURATION_MINUTES} minutes.`;
+      hostToast(msg);
+      addLogRef.current?.(`🛑 [DURATION REJECTED] ${msg}`, 'warn');
+      return;
+    }
     setDuration(nextDuration);
-    if (nextUnit) setDurationUnit(nextUnit);
+    setDurationUnit('minutes');
   }, []);
 
   // 2c. Highest-Win Prioritization Gatekeeper (Filters out low-probability gamble setups)
@@ -2598,18 +2670,11 @@ export default function App() {
       });
 
       if (!preDur.approved) {
-        const msg = preDur.rejectionReason || 'Contract duration rejected by ACDE safety rules.';
+        const msg = preDur.rejectionReason || 'Contract duration rejected by ACDE strict 45–59m governance.';
         hostHaptic('error');
         hostToast(msg);
         addLog(`🛑 [DURATION REJECTED] ${msg}`, 'warn');
         return;
-      }
-
-      if (preDur.wasAdjusted && preDur.adjustmentReason) {
-        addLog(
-          `⏱️ [ACDE] ${formatDurationLabel(preDur.originalDuration, preDur.originalUnit)} → ${formatDurationLabel(preDur.duration, preDur.unit)}: ${preDur.adjustmentReason}`,
-          'info'
-        );
       }
 
       isExecutingRef.current = true;
@@ -2646,7 +2711,7 @@ export default function App() {
           regime: regime.type,
           isSniperTrade: sniperData?.isSniperTrade,
           confluenceScore: sniperData?.confluenceScore,
-          trailingStopEnabled: Boolean(trailingStopOptions?.enabled),
+          trailingStopEnabled: false,
           strategyVersion: strategyState.activeVersion,
           autonomyGeneration: source === 'MANUAL' ? undefined : autonomyManager.getGeneration(),
           predictionContext: aiPrediction?.context,
@@ -2898,30 +2963,32 @@ export default function App() {
           }
 
           const dir = evalData.action === 'BUY' ? 'CALL' : 'PUT';
+          const hasExplicitSubagentDuration =
+            evalData.duration_recommendation !== undefined || evalData.suggested_duration_mins !== undefined;
           const recCheck = acde.validateStructuredRecommendation(
             evalData.duration_recommendation,
             { symbol: selectedSymbol },
             'SUBAGENT_MD'
           );
 
-          let chosenDur: number | undefined;
-          let chosenUnit: TradeDurationUnit | undefined;
+          let chosenDur: number;
+          let chosenUnit: TradeDurationUnit;
           let chosenRec: DurationRecommendation | null = null;
 
           if (recCheck.valid && recCheck.recommendation) {
             chosenDur = recCheck.recommendation.value;
             chosenUnit = recCheck.recommendation.unit;
             chosenRec = recCheck.recommendation;
+          } else if (hasExplicitSubagentDuration) {
+            addLog(
+              `🛑 [DURATION REJECTED] Subagent supplied invalid/unstructured duration (${recCheck.reason || 'strict 45–59m minutes required'}). Execution held without fallback.`,
+              'warn'
+            );
+            return;
           } else {
-            if (evalData.duration_recommendation || evalData.suggested_duration_mins !== undefined) {
-              addLog(
-                `⏱️ [ACDE] Rejected unstructured/stale Subagent duration (${recCheck.reason || 'missing explicit unit'}). Falling back to ACDE.`,
-                'info'
-              );
-            }
             if (!acdeEvaluation || acdeEvaluation.action === 'HOLD') {
               addLog(
-                `🛑 [ACDE HOLD] Subagent blocked: ${acdeEvaluation?.holdReason || 'Market conditions unsuitable for duration assignment.'}`,
+                `🛑 [ACDE HOLD] Subagent blocked: ${acdeEvaluation?.holdReason || 'Market conditions unsuitable for 45–59m duration assignment.'}`,
                 'warn'
               );
               return;
@@ -3127,7 +3194,7 @@ export default function App() {
       ? acde.validateStructuredRecommendation(aiPrediction.duration_recommendation, { symbol: selectedSymbol }, 'GEMINI_AI')
       : null;
 
-    let effectiveDuration = 3;
+    let effectiveDuration: number | null = null;
     let effectiveDurationUnit: TradeDurationUnit = 'minutes';
     let botDurationRec: DurationRecommendation | null = acdeEvaluation?.recommendation ?? null;
 
@@ -3152,6 +3219,20 @@ export default function App() {
     } else if (algorithmicDecision.duration && algorithmicDecision.durationUnit) {
       effectiveDuration = algorithmicDecision.duration;
       effectiveDurationUnit = algorithmicDecision.durationUnit;
+    }
+
+    if (
+      effectiveDuration === null ||
+      effectiveDurationUnit !== 'minutes' ||
+      !Number.isInteger(effectiveDuration) ||
+      effectiveDuration < STRICT_MIN_DURATION_MINUTES ||
+      effectiveDuration > STRICT_MAX_DURATION_MINUTES
+    ) {
+      addLog(
+        `🛑 [ACDE HOLD] Auto-Bot withheld: resolved duration (${String(effectiveDuration)} ${effectiveDurationUnit}) outside strict 45–59m window.`,
+        'warn'
+      );
+      return;
     }
 
     auditLogger.record({
@@ -3244,14 +3325,27 @@ export default function App() {
     });
 
     if (res.sold) {
-      addLog(`Deriv contract #${trade.contract_id} market resale executed (sold for $${res.soldFor?.toFixed(2)}).`, 'info');
+      const cid = normalizeContractId(trade.contract_id);
+      if (cid) {
+        openTradesRef.current = openTradesRef.current.map((t) =>
+          contractIdsMatch(t.contract_id ?? t.id, cid)
+            ? {
+                ...t,
+                sellReason: 'MANUAL',
+                soldFor: res.soldFor,
+                targetSellState: 'BROKER_CONFIRMED_SOLD',
+              }
+            : t
+        );
+      }
+      addLog(`Deriv contract #${trade.contract_id} manual resale executed (sold for $${res.soldFor?.toFixed(2)}).`, 'info');
     } else {
       sound.play('alert');
       addLog(`Early resale notice for #${trade.contract_id}: ${res.reason}`, 'warn');
     }
   }, [addLog]);
 
-  // 4b. Intelligent Early-Selling & Trailing Stop-Loss Monitoring Loop (always active for open contracts even after Stop)
+  // 4b. Target-Only +40% Net Profit Auto-Selling Monitoring Loop (always active for open contracts)
   useEffect(() => {
     if (openTrades.length === 0) return;
 
@@ -3259,7 +3353,8 @@ export default function App() {
     const sellTriggers: {
       trade: TradeRecord;
       reason: string;
-      policyTriggered: string | null;
+      policyTriggered: string;
+      minSalePrice: number;
     }[] = [];
 
     setOpenTrades((prevOpen) => {
@@ -3276,24 +3371,38 @@ export default function App() {
           decimals,
         });
 
-        if (evalOut.evaluation.shouldSellNow && earlyPolicy.autoExecute) {
-          sellTriggers.push({
-            trade: evalOut.updatedTrade,
-            reason: evalOut.evaluation.reason,
-            policyTriggered: evalOut.evaluation.policyTriggered,
-          });
+        const t = { ...evalOut.updatedTrade };
+
+        if (
+          evalOut.evaluation.shouldSellNow &&
+          earlyPolicy.autoExecute &&
+          evalOut.evaluation.policyTriggered === 'TARGET_40_PERCENT'
+        ) {
+          const normCid = normalizeContractId(t.contract_id);
+          const minSalePrice = t.minimumSaleValue ?? calculateMinimumSaleValue(t.amount);
+          if (normCid && !tslSellRequestedRef.current.has(normCid) && !executionController.isSellPending(normCid)) {
+            t.targetSellState = 'SELL_SUBMITTED';
+            t.requestedSellPrice = minSalePrice;
+            t.targetTriggeredAt = t.targetTriggeredAt ?? Date.now();
+            sellTriggers.push({
+              trade: t,
+              reason: evalOut.evaluation.reason,
+              policyTriggered: 'TARGET_40_PERCENT',
+              minSalePrice,
+            });
+          }
         }
 
-        const t = evalOut.updatedTrade;
         if (
-          t.currentTrailingStopPrice !== trade.currentTrailingStopPrice ||
-          t.highestFavorablePrice !== trade.highestFavorablePrice ||
-          t.lowestFavorablePrice !== trade.lowestFavorablePrice ||
-          t.lockedInProfit !== trade.lockedInProfit ||
           t.peakProfit !== trade.peakProfit ||
-          t.profitLockTriggered !== trade.profitLockTriggered ||
           t.earlyExitDecision !== trade.earlyExitDecision ||
-          t.earlyExitReason !== trade.earlyExitReason
+          t.earlyExitReason !== trade.earlyExitReason ||
+          t.earlyExitPolicyTriggered !== trade.earlyExitPolicyTriggered ||
+          t.targetSellState !== trade.targetSellState ||
+          t.targetProfitAmount !== trade.targetProfitAmount ||
+          t.minimumSaleValue !== trade.minimumSaleValue ||
+          t.requestedSellPrice !== trade.requestedSellPrice ||
+          t.targetTriggeredAt !== trade.targetTriggeredAt
         ) {
           stateChanged = true;
           return t;
@@ -3305,7 +3414,7 @@ export default function App() {
     });
 
     if (sellTriggers.length > 0) {
-      sellTriggers.forEach(({ trade, reason, policyTriggered }) => {
+      sellTriggers.forEach(({ trade, reason, policyTriggered, minSalePrice }) => {
         const normCid = normalizeContractId(trade.contract_id);
         if (!normCid || tslSellRequestedRef.current.has(normCid) || executionController.isSellPending(normCid)) {
           return;
@@ -3313,28 +3422,63 @@ export default function App() {
         if (!trade.isValidToSell) return;
 
         tslSellRequestedRef.current.add(normCid);
+        openTradesRef.current = openTradesRef.current.map((t) =>
+          contractIdsMatch(t.contract_id ?? t.id, normCid)
+            ? {
+                ...t,
+                targetSellState: 'SELL_SUBMITTED',
+                requestedSellPrice: minSalePrice,
+                targetTriggeredAt: trade.targetTriggeredAt ?? Date.now(),
+              }
+            : t
+        );
+
         void executionController
           .executeSell({
             source: 'EARLY_SELLING',
             trade,
-            minPrice: 0,
+            minPrice: minSalePrice,
             reason,
             policyTriggered,
           })
           .then((res) => {
             if (res.sold) {
+              openTradesRef.current = openTradesRef.current.map((t) =>
+                contractIdsMatch(t.contract_id ?? t.id, normCid)
+                  ? {
+                      ...t,
+                      sellReason: 'TARGET_40_PERCENT',
+                      soldFor: res.soldFor,
+                      requestedSellPrice: res.requestedSellPrice ?? minSalePrice,
+                      targetTriggeredAt: res.targetTriggeredAt ?? trade.targetTriggeredAt,
+                      targetSellState: 'BROKER_CONFIRMED_SOLD',
+                    }
+                  : t
+              );
               addLog(
-                `🛡️ [EARLY SELLING • ${policyTriggered || 'POLICY'}] ${reason} — sold #${normCid} for $${res.soldFor?.toFixed(2)}.`,
-                'info'
+                `🎯 [+40% TARGET AUTO-SELL] ${reason} — broker confirmed sale #${normCid} for $${res.soldFor?.toFixed(2)}.`,
+                'success'
               );
             } else {
               tslSellRequestedRef.current.delete(normCid);
-              addLog(`Early-selling skipped/rejected on #${normCid}: ${res.reason}`, 'warn');
+              openTradesRef.current = openTradesRef.current.map((t) =>
+                contractIdsMatch(t.contract_id ?? t.id, normCid)
+                  ? { ...t, targetSellState: 'MONITORING', lastUpdatedAt: Date.now() }
+                  : t
+              );
+              setOpenTrades((prev) =>
+                prev.map((t) =>
+                  contractIdsMatch(t.contract_id ?? t.id, normCid)
+                    ? { ...t, targetSellState: 'MONITORING', lastUpdatedAt: Date.now() }
+                    : t
+                )
+              );
+              addLog(`+40% auto-sell deferred on #${normCid}; resumed monitoring (${res.reason}).`, 'warn');
             }
           });
       });
     }
-  }, [currentPrice, decimals, openTrades, settings.earlyExit, candles, indicators, aiPrediction, addLog]);
+  }, [currentPrice, decimals, openTrades, settings.earlyExit, candles, indicators, aiPrediction, selectedSymbol, addLog]);
 
   // Balance Refresh Callback
   const handleRefreshBalance = useCallback(() => {
@@ -3537,17 +3681,13 @@ export default function App() {
           timestamp: Date.now(),
         };
       },
-      tighten_stop: (args) => {
-        const dist = Number(args.distanceValue || 1.2);
-        const nextTsl: TrailingStopConfig = {
-          ...trailingStopConfig,
-          enabled: true,
-          distanceValue: Math.max(0.2, dist),
+      tighten_stop: () => {
+        return {
+          status: 'REJECTED',
+          action: 'tighten_stop',
+          message: 'Trailing stops and dynamic profit-locks are disabled. All open contracts use strict Target-Only +40% auto-selling.',
+          timestamp: Date.now(),
         };
-        setTrailingStopConfig(nextTsl);
-        updateTrailingStop(nextTsl);
-        addLog(`🛡️ [AI ACTION] Tightened Trailing Stop distance to ${nextTsl.distanceValue}.`, 'info');
-        return { status: 'SUCCESS', action: 'tighten_stop', message: `Trailing stop tightened to ${nextTsl.distanceValue}.`, timestamp: Date.now() };
       },
       request_market_analysis: async () => {
         await triggerAIScan();
@@ -3678,16 +3818,29 @@ export default function App() {
           targetRec = check.recommendation;
         } else if (args.duration !== undefined) {
           const parsedUnit = normalizeDurationUnit(args.durationUnit ?? args.unit);
-          if (!parsedUnit) {
+          const numericDur = Number(args.duration);
+          if (parsedUnit !== 'minutes') {
             return {
               status: 'REJECTED',
               action: 'execute_authorized_trade',
-              message: 'Unitless duration rejected by ACDE; specify explicit durationUnit (ticks|seconds|minutes|hours|days).',
+              message: `Unit "${String(args.durationUnit ?? args.unit ?? 'missing')}" rejected: strict 45–59m policy requires explicit unit "minutes" ("m").`,
               timestamp: Date.now(),
             };
           }
-          targetDur = Number(args.duration);
-          targetUnit = parsedUnit;
+          if (
+            !Number.isInteger(numericDur) ||
+            numericDur < STRICT_MIN_DURATION_MINUTES ||
+            numericDur > STRICT_MAX_DURATION_MINUTES
+          ) {
+            return {
+              status: 'REJECTED',
+              action: 'execute_authorized_trade',
+              message: `Duration ${args.duration}m rejected: permitted range is strictly ${STRICT_MIN_DURATION_MINUTES}–${STRICT_MAX_DURATION_MINUTES} whole minutes.`,
+              timestamp: Date.now(),
+            };
+          }
+          targetDur = numericDur;
+          targetUnit = 'minutes';
         } else if (
           settings.durationGovernance?.mode === 'ADAPTIVE_AUTO' &&
           settings.durationGovernance?.fallbackBehavior === 'HOLD' &&
@@ -3876,9 +4029,9 @@ export default function App() {
               </button>
               <span className="text-theme-muted hidden sm:inline">·</span>
               <span className="text-theme-secondary flex items-center gap-1 tabular-nums">
-                <span>Profit Lock:</span>
-                <span className="text-amber-400 font-bold">
-                  {trailingStopConfig.profitLockEnabled ? `ON (${trailingStopConfig.profitLockThresholdPercent ?? 50}%)` : 'OFF'}
+                <span>Exit Rule:</span>
+                <span className="text-emerald-400 font-bold">
+                  TARGET +40% (45–59m)
                 </span>
               </span>
               <span className="text-theme-muted hidden sm:inline">·</span>

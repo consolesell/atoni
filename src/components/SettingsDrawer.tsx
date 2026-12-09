@@ -38,7 +38,7 @@ import {
 } from '../types/trading';
 import { DEFAULT_ASIRE_POLICY } from '../types/settings';
 import { TradeDurationUnit } from '../types/sniper';
-import { formatDurationLabel, DEFAULT_DURATION_GOVERNANCE } from '../lib/adaptiveDurationEngine';
+import { formatDurationLabel, DEFAULT_DURATION_GOVERNANCE, PRESET_DURATIONS } from '../lib/adaptiveDurationEngine';
 import { symbolIntelligenceEngine } from '../lib/symbolIntelligenceEngine';
 import { sound } from '../lib/soundEngine';
 import { voice, AGENT_PERSONAS } from '../lib/voiceEngine';
@@ -206,9 +206,9 @@ const SETTING_SHORTCUTS: SettingShortcut[] = [
   },
   {
     id: 'trailing-profit-lock',
-    label: 'Trailing Stop & Profit Lock',
-    description: 'ATR/percent ratchet distance & automated profit protection',
-    keywords: 'trailing stop profit lock atr distance ratchet',
+    label: 'Target-Only +40% Auto-Sell Policy',
+    description: 'Strict +40% net profit take-profit & disabled legacy stops',
+    keywords: 'trailing stop profit lock exit 40 target auto sell',
     category: 'risk',
     subTab: 'trailing',
   },
@@ -314,14 +314,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onToggleAutonomous,
   onOpenSubAgentModal,
   initialCategory = 'overview',
-  trailingStopConfig,
-  onTrailingStopConfigChange,
+  trailingStopConfig: _trailingStopConfig,
+  onTrailingStopConfigChange: _onTrailingStopConfigChange,
 }) => {
   const {
     settings,
     updateGeneral,
     updateRisk,
-    updateTrailingStop,
+    updateTrailingStop: _updateTrailingStop,
     updateIndicators,
     updateAI,
     updateAudio,
@@ -417,7 +417,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       {
         id: 'risk',
         title: 'Risk & Capital Shield',
-        description: 'Max daily loss, Kelly sizing, trailing stop & profit lock',
+        description: 'Max daily loss, Kelly sizing & target-only +40% auto-sell',
         icon: ShieldAlert,
         color: 'text-rose-400 bg-rose-500/10',
       },
@@ -779,34 +779,38 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
-                    <span className="font-bold text-sm text-theme-primary block">Default Duration</span>
-                    <span className="text-[11px] text-theme-muted">Default contract expiry interval</span>
+                    <span className="font-bold text-sm text-theme-primary block">
+                      Default Duration (45–59 Minutes)
+                    </span>
+                    <span className="text-[11px] text-theme-muted">
+                      Strict whole-minute contract expiry (&quot;m&quot; only)
+                    </span>
                   </div>
                   <span className="font-mono text-cyan-400 font-bold text-sm tabular-nums">
                     {formatDurationLabel(
                       settings.general.defaultDuration,
-                      settings.general.defaultDurationUnit
+                      'minutes'
                     )}
                   </span>
                 </div>
-                <div className="grid grid-cols-5 gap-1 p-1 surface-card rounded-lg border border-theme font-mono">
-                  {(['ticks', 'seconds', 'minutes', 'hours', 'days'] as const).map((unit) => (
+                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5 font-mono">
+                  {PRESET_DURATIONS.map((preset) => (
                     <button
-                      key={unit}
+                      key={preset.value}
                       type="button"
                       onClick={() => {
-                        updateGeneral({ defaultDurationUnit: unit });
-                        onDurationChange(duration, unit);
+                        updateGeneral({ defaultDuration: preset.value, defaultDurationUnit: 'minutes' });
+                        onDurationChange(preset.value, 'minutes');
                         triggerHaptic('selection');
                         sound.play('click');
                       }}
-                      className={`min-h-[40px] py-1.5 rounded text-center text-[11px] font-bold capitalize transition-all cursor-pointer ${
-                        settings.general.defaultDurationUnit === unit
-                          ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                          : 'text-theme-muted hover:text-theme-primary'
+                      className={`min-h-[40px] py-1.5 rounded-lg text-center text-[11px] font-bold transition-all border cursor-pointer ${
+                        settings.general.defaultDuration === preset.value
+                          ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-sm'
+                          : 'surface-card text-theme-muted border-theme hover:text-theme-primary'
                       }`}
                     >
-                      {unit}
+                      {preset.label}
                     </button>
                   ))}
                 </div>
@@ -874,31 +878,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-theme">
                       <div>
-                        <span className="font-bold text-theme-primary block">Low-Confidence Behavior</span>
+                        <span className="font-bold text-theme-primary block">Invalid / Unsupported Behavior</span>
                         <span className="text-[10px] text-theme-muted">
-                          HOLD blocks entry; Baseline uses bounded duration
+                          Always HOLD — zero silent rounding or fallback
                         </span>
                       </div>
-                      <div className="flex gap-1.5 font-mono text-[10px]">
-                        {(['HOLD', 'SAFE_BASELINE'] as const).map((fb) => (
-                          <button
-                            key={fb}
-                            type="button"
-                            onClick={() => {
-                              updateDurationGovernance({ fallbackBehavior: fb });
-                              triggerHaptic('selection');
-                              sound.play('click');
-                            }}
-                            className={`min-h-[40px] px-2.5 py-1.5 rounded-lg border font-bold cursor-pointer ${
-                              gov.fallbackBehavior === fb
-                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                                : 'surface-card text-theme-muted border-theme'
-                            }`}
-                          >
-                            {fb === 'HOLD' ? 'HOLD' : 'Baseline'}
-                          </button>
-                        ))}
-                      </div>
+                      <span className="px-2.5 py-1.5 rounded-lg border font-mono text-[10px] font-bold bg-amber-500/20 text-amber-300 border-amber-500/40 shrink-0">
+                        HOLD (Strict)
+                      </span>
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-theme">
@@ -1182,7 +1169,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   }`}
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Trailing &amp; Lock</span>
+                  <span>Exit Policy (+40%)</span>
                 </button>
               </div>
 
@@ -1267,133 +1254,42 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  <div className="surface-muted p-4 rounded-xl border border-theme flex items-center justify-between gap-3">
-                    <div>
-                      <span className="font-bold text-theme-primary block">Default Trailing Stop-Loss</span>
-                      <span className="text-[11px] text-theme-muted">
-                        Engage dynamic ratchet stop on new orders
-                      </span>
-                    </div>
-                    {renderToggle(
-                      settings.trailingStop.enabled,
-                      () => {
-                        const next = !settings.trailingStop.enabled;
-                        updateTrailingStop({ enabled: next });
-                        onTrailingStopConfigChange?.({
-                          ...(trailingStopConfig || {}),
-                          enabled: next,
-                        } as TrailingStopConfig);
-                        sound.play('toggle');
-                      },
-                      'Default trailing stop-loss',
-                      'bg-amber-500'
-                    )}
-                  </div>
-
-                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
-                    <span className="font-bold text-theme-primary block">Trailing Distance Calculation</span>
-                    <div className="grid grid-cols-3 gap-1.5 font-mono">
-                      {(['ATR', 'PERCENT', 'POINTS'] as const).map((type) => (
-                        <button
-                          key={type}
-                          type="button"
-                          onClick={() => {
-                            updateTrailingStop({ distanceType: type });
-                            onTrailingStopConfigChange?.({
-                              ...(trailingStopConfig || {}),
-                              distanceType: type,
-                            } as TrailingStopConfig);
-                            triggerHaptic('selection');
-                            sound.play('click');
-                          }}
-                          className={`min-h-[44px] py-2 rounded-lg border text-center font-bold text-xs transition-all cursor-pointer ${
-                            settings.trailingStop.distanceType === type
-                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
-                              : 'surface-card text-theme-muted border-theme'
-                          }`}
-                        >
-                          {type}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-theme-primary">Trailing Distance Value</span>
-                      <span className="font-mono font-bold text-amber-400 text-sm tabular-nums">
-                        {settings.trailingStop.distanceValue} {settings.trailingStop.distanceType}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0.5"
-                      max="5.0"
-                      step="0.1"
-                      value={settings.trailingStop.distanceValue}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value);
-                        updateTrailingStop({ distanceValue: val });
-                        onTrailingStopConfigChange?.({
-                          ...(trailingStopConfig || {}),
-                          distanceValue: val,
-                        } as TrailingStopConfig);
-                      }}
-                      className="w-full accent-amber-500 h-6"
-                    />
-                  </div>
-
-                  <div className="surface-muted p-4 rounded-xl border border-amber-500/40 space-y-3">
+                  <div className="surface-muted p-4 rounded-xl border border-emerald-500/40 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                        <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
                         <div>
-                          <span className="font-bold text-theme-primary block">Profit Lock Automation</span>
+                          <span className="font-bold text-theme-primary block">
+                            Target-Only +40% Auto-Sell Policy
+                          </span>
                           <span className="text-[11px] text-theme-muted">
-                            Ratchet stop defense to protect open gains
+                            Automatic resale triggers exclusively at +40% net profit relative to stake
                           </span>
                         </div>
                       </div>
-                      {renderToggle(
-                        settings.trailingStop.profitLockEnabled,
-                        () => {
-                          const next = !settings.trailingStop.profitLockEnabled;
-                          updateTrailingStop({ profitLockEnabled: next });
-                          onTrailingStopConfigChange?.({
-                            ...(trailingStopConfig || {}),
-                            profitLockEnabled: next,
-                          } as TrailingStopConfig);
-                          sound.play('toggle');
-                        },
-                        'Profit lock automation',
-                        'bg-amber-500'
-                      )}
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono text-[10px] font-bold shrink-0">
+                        LOCKED
+                      </span>
                     </div>
 
-                    <div className="space-y-1.5 pt-2 border-t border-theme">
-                      <div className="flex items-center justify-between text-xs font-mono">
-                        <span className="text-theme-muted">Target Profit Lock Threshold:</span>
-                        <span className="text-amber-400 font-bold tabular-nums">
-                          {settings.trailingStop.profitLockThresholdPercent}%
-                        </span>
+                    <div className="space-y-2 pt-2 border-t border-theme text-xs font-mono tabular-nums">
+                      <div className="flex items-center justify-between">
+                        <span className="text-theme-muted">Target Profit Formula</span>
+                        <span className="text-emerald-400 font-bold">originalStake × 0.40</span>
                       </div>
-                      <input
-                        type="range"
-                        min="20"
-                        max="80"
-                        step="5"
-                        value={settings.trailingStop.profitLockThresholdPercent}
-                        onChange={(e) => {
-                          const val = Number(e.target.value);
-                          updateTrailingStop({ profitLockThresholdPercent: val });
-                          onTrailingStopConfigChange?.({
-                            ...(trailingStopConfig || {}),
-                            profitLockThresholdPercent: val,
-                          } as TrailingStopConfig);
-                        }}
-                        className="w-full accent-amber-400 h-6"
-                      />
+                      <div className="flex items-center justify-between">
+                        <span className="text-theme-muted">Minimum Sale Quote</span>
+                        <span className="text-cyan-400 font-bold">1.40 × originalStake</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-theme-muted">Trailing / Profit-Lock / Decay</span>
+                        <span className="text-theme-muted font-bold">DISABLED</span>
+                      </div>
                     </div>
+
+                    <p className="text-[11px] text-theme-muted leading-relaxed">
+                      Resale requires live Deriv pricing and active broker sellability (is_valid_to_sell). Manual resale remains independently available on open contracts.
+                    </p>
                   </div>
                 </div>
               )}

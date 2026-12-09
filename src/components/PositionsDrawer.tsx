@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { sound } from '../lib/soundEngine';
 import { formatDurationLabel } from '../lib/adaptiveDurationEngine';
+import { calculateTargetProfitAmount, calculateMinimumSaleValue } from '../lib/earlySellingEngine';
 import { formatMoney, formatSignedMoney } from '../lib/currency';
 import { triggerHaptic } from '../lib/haptics';
 import {
@@ -231,7 +232,9 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
       'ExitPrice',
       'Profit',
       'Result',
-      'RequestedDuration',
+      'BrokerDuration',
+      'SellReason',
+      'SoldFor',
       'ExitReason',
     ];
     const escapeCell = (val: unknown) => {
@@ -250,9 +253,11 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
       t.profit,
       t.result,
       formatDurationLabel(
-        t.requestedDuration ?? t.duration,
-        t.requestedDurationUnit ?? t.durationUnit ?? 'minutes'
+        t.brokerConfirmedDuration ?? t.requestedDuration ?? t.duration,
+        t.brokerConfirmedDurationUnit ?? t.requestedDurationUnit ?? t.durationUnit ?? 'minutes'
       ),
+      t.sellReason ?? '',
+      t.soldFor ?? '',
       t.exitReason ?? '',
     ]);
     const csv = [header.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n');
@@ -413,15 +418,38 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
               const expiryCountdown = hasExpiry
                 ? formatRemainingCountdown(trade.brokerConfirmedExpiryMs!, nowMs)
                 : null;
-              const tradeStartMs = getTradeTimestampMs(trade.timestamp);
-              const totalContractMs =
-                hasExpiry && tradeStartMs > 0
-                  ? Math.max(1000, trade.brokerConfirmedExpiryMs! - tradeStartMs)
+              const targetProfit = trade.targetProfitAmount ?? calculateTargetProfitAmount(trade.amount);
+              const minSaleValue = trade.minimumSaleValue ?? calculateMinimumSaleValue(trade.amount);
+              const liveBid =
+                trade.isDerivRealTime && typeof trade.bidPrice === 'number' && trade.bidPrice > 0
+                  ? trade.bidPrice
                   : null;
-              const progressPct =
-                totalContractMs && hasExpiry && tradeStartMs > 0
-                  ? Math.min(100, Math.max(0, ((nowMs - tradeStartMs) / totalContractMs) * 100))
-                  : null;
+              const targetProgressPct =
+                liveBid !== null && targetProfit > 0
+                  ? Math.min(100, Math.max(0, ((liveBid - trade.amount) / targetProfit) * 100))
+                  : 0;
+              const confirmedDur =
+                trade.brokerConfirmedDuration ?? trade.requestedDuration ?? trade.duration;
+              const confirmedDurUnit =
+                trade.brokerConfirmedDurationUnit ??
+                trade.requestedDurationUnit ??
+                trade.durationUnit ??
+                'minutes';
+              const targetStateLabel =
+                trade.targetSellState === 'SELL_SUBMITTED'
+                  ? 'Sell Submitted'
+                  : trade.targetSellState === 'TARGET_REACHED'
+                  ? 'Target Reached'
+                  : trade.targetSellState === 'BROKER_CONFIRMED_SOLD'
+                  ? 'Broker-Confirmed Sold'
+                  : 'Monitoring';
+              const targetStateBadgeClass =
+                trade.targetSellState === 'SELL_SUBMITTED'
+                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                  : trade.targetSellState === 'TARGET_REACHED' ||
+                    trade.targetSellState === 'BROKER_CONFIRMED_SOLD'
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                  : 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30';
 
               return (
                 <div
@@ -459,15 +487,12 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                                 : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
                             }`}
                           >
-                            {isCall ? 'RISE' : 'FALL'} · {formatMoney(trade.amount, currency)}
+                            {isCall ? 'RISE' : 'FALL'} · {formatMoney(trade.amount, currency)} ·{' '}
+                            {formatDurationLabel(confirmedDur, confirmedDurUnit)}
                           </span>
-                          {trade.isDerivRealTime ? (
-                            <span className="text-[10px] text-cyan-400 font-semibold tabular-nums">
-                              · Live {trade.contract_id ? `#${trade.contract_id}` : ''}
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-theme-muted">· Syncing POC</span>
-                          )}
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${targetStateBadgeClass}`}>
+                            {targetStateLabel}
+                          </span>
                           {expiryCountdown && (
                             <span className="text-[10px] font-semibold text-amber-300 flex items-center gap-1 tabular-nums">
                               · <Clock className="w-3 h-3" /> {expiryCountdown}
@@ -476,42 +501,27 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                           {isExiting && (
                             <span className="text-[10px] font-bold text-amber-300">· Closing…</span>
                           )}
-                          {trade.trailingStopEnabled && (
-                            <span className="text-[10px] text-amber-300 font-semibold tabular-nums">
-                              · TSL {trade.currentTrailingStopPrice?.toFixed(decimals)}
-                              {trade.lockedInProfit && trade.lockedInProfit > 0
-                                ? ` (${formatSignedMoney(trade.lockedInProfit, currency)})`
-                                : ''}
-                            </span>
-                          )}
-                          {trade.profitLockTriggered && trade.profitLockSecuredAmount && trade.profitLockSecuredAmount > 0 && (
-                            <span className="text-[10px] font-bold text-emerald-400 tabular-nums">
-                              · Locked {formatSignedMoney(trade.profitLockSecuredAmount, currency)}
-                            </span>
-                          )}
-                          {trade.earlyExitDecision && (
-                            <span
-                              title={trade.earlyExitReason || ''}
-                              className={`text-[10px] font-bold ${
-                                trade.earlyExitDecision === 'SELL'
-                                  ? 'text-rose-400'
-                                  : trade.earlyExitDecision === 'PROTECT'
-                                  ? 'text-emerald-400'
-                                  : 'text-amber-300'
-                              }`}
-                            >
-                              · Exit: {trade.earlyExitDecision}
-                            </span>
-                          )}
                         </div>
 
-                        <div className="text-[10px] text-theme-secondary font-mono flex items-center gap-2 mt-0.5 tabular-nums flex-wrap">
+                        <div className="text-[10px] text-theme-secondary font-mono flex items-center gap-2 mt-1 tabular-nums flex-wrap">
                           <span>Entry {trade.entryPrice.toFixed(decimals)}</span>
                           <span>·</span>
-                          <span>Now {currentPrice.toFixed(decimals)}</span>
+                          <span>
+                            Bid{' '}
+                            <strong className="text-cyan-400">
+                              {liveBid !== null ? formatMoney(liveBid, currency) : 'Syncing'}
+                            </strong>
+                          </span>
                           <span>·</span>
-                          <span className={livePnL.isITM ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-                            Δ {currentPrice >= trade.entryPrice ? '+' : ''}{(currentPrice - trade.entryPrice).toFixed(decimals)}
+                          <span>
+                            Min Auto-Sale{' '}
+                            <strong className="text-emerald-400">
+                              {formatMoney(minSaleValue, currency)}
+                            </strong>
+                          </span>
+                          <span>·</span>
+                          <span className="text-theme-muted">
+                            {targetProgressPct.toFixed(0)}% to +40%
                           </span>
                         </div>
                       </div>
@@ -545,28 +555,50 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                     </div>
                   </button>
 
-                  {progressPct !== null && (
-                    <div className="w-full h-1 bg-slate-800/40">
-                      <div
-                        className="h-full bg-cyan-500/70 transition-all duration-500"
-                        style={{ width: `${progressPct}%` }}
-                      />
-                    </div>
-                  )}
+                  {/* Live progress bar toward +40% net-profit target */}
+                  <div className="w-full h-1.5 bg-slate-800/45" title={`${targetProgressPct.toFixed(1)}% toward +40% target`}>
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        targetProgressPct >= 100 ? 'bg-emerald-400' : 'bg-cyan-500/80'
+                      }`}
+                      style={{ width: `${targetProgressPct}%` }}
+                    />
+                  </div>
 
                   {isExpanded && (
                     <div className="px-3.5 py-3 surface-card border-t border-theme flex flex-col gap-2.5 text-xs font-mono">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] surface-muted p-2.5 rounded-lg border border-theme tabular-nums">
+                        <div>
+                          <span className="text-theme-muted block">Stake / Duration</span>
+                          <span className="text-theme-primary font-bold">
+                            {formatMoney(trade.amount, currency)} · {formatDurationLabel(confirmedDur, confirmedDurUnit)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-theme-muted block">+40% Target Profit</span>
+                          <span className="text-emerald-400 font-bold">
+                            {formatSignedMoney(targetProfit, currency)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-theme-muted block">Min Sale Value (1.40x)</span>
+                          <span className="text-cyan-400 font-bold">
+                            {formatMoney(minSaleValue, currency)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-theme-muted block">Live Bid Quote</span>
+                          <span className="text-theme-primary font-bold">
+                            {liveBid !== null ? formatMoney(liveBid, currency) : 'Syncing POC'}
+                          </span>
+                        </div>
+                      </div>
+
                       <div className="flex flex-wrap items-center justify-between gap-3 text-theme-secondary text-[11px] tabular-nums">
                         <div className="flex flex-wrap items-center gap-3">
-                          <span>
-                            Requested:{' '}
-                            <strong className="text-theme-primary">
-                              {formatDurationLabel(
-                                trade.requestedDuration ?? trade.duration,
-                                trade.requestedDurationUnit ?? trade.durationUnit ?? 'minutes'
-                              )}
-                            </strong>
-                          </span>
+                          {trade.contract_id && (
+                            <span>Contract #{trade.contract_id}</span>
+                          )}
                           {hasExpiry && (
                             <span>
                               Broker Expiry:{' '}
@@ -578,12 +610,6 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                           {trade.chartTimeframeSeconds && (
                             <span>Chart: {trade.chartTimeframeSeconds}s</span>
                           )}
-                          <span>
-                            Resale Value:{' '}
-                            <strong className="text-cyan-400">
-                              {formatMoney(livePnL.resaleValue, currency)}
-                            </strong>
-                          </span>
                           <span>Entry: {new Date(trade.timestamp).toLocaleTimeString()}</span>
                         </div>
 
@@ -596,7 +622,7 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                               ? 'Awaiting Deriv contract confirmation'
                               : trade.isValidToSell !== true
                               ? 'Resale unavailable for this contract or awaiting broker sellability'
-                              : 'Sell contract at current Deriv bid price'
+                              : 'Manual exit at current Deriv bid price (independent of +40% auto-sell target)'
                           }
                           className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-colors flex items-center gap-1.5 ${
                             isExiting
@@ -616,61 +642,14 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                           ) : trade.isValidToSell !== true ? (
                             <span>Resale Unavailable</span>
                           ) : (
-                            <span>Early Close ({formatMoney(livePnL.resaleValue, currency)})</span>
+                            <span>Manual Early Close ({formatMoney(livePnL.resaleValue, currency)})</span>
                           )}
                         </button>
                       </div>
 
-                      {trade.durationAdjustmentReason && (
-                        <div className="text-[11px] text-amber-300 bg-amber-500/10 px-2.5 py-1.5 rounded-lg border border-amber-500/30">
-                          Adjusted from{' '}
-                          {formatDurationLabel(
-                            trade.originalRequestedDuration ?? trade.duration,
-                            trade.originalRequestedDurationUnit ?? trade.durationUnit ?? 'minutes'
-                          )}
-                          : {trade.durationAdjustmentReason}
-                        </div>
-                      )}
                       {trade.earlyExitReason && (
                         <div className="text-[11px] text-cyan-300 surface-muted px-2.5 py-1.5 rounded-lg border border-theme">
-                          Early-Exit Policy ({trade.earlyExitDecision || 'MONITOR'}): {trade.earlyExitReason}
-                        </div>
-                      )}
-                      {trade.trailingStopEnabled && (
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] surface-muted p-2.5 rounded-lg border border-amber-500/25 tabular-nums">
-                          <div>
-                            <span className="text-theme-muted block">Initial Stop</span>
-                            <span className="text-theme-primary font-bold">
-                              {trade.initialStopPrice?.toFixed(decimals) || '--'}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-theme-muted block">Trailing Stop</span>
-                            <span className="text-amber-400 font-bold">
-                              {trade.currentTrailingStopPrice?.toFixed(decimals) || '--'}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-theme-muted block">Peak Price</span>
-                            <span className="text-cyan-400 font-bold">
-                              {(isCall ? trade.highestFavorablePrice : trade.lowestFavorablePrice)?.toFixed(decimals) ||
-                                trade.entryPrice.toFixed(decimals)}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-theme-muted block">Locked Profit</span>
-                            <span
-                              className={`font-black ${
-                                trade.lockedInProfit && trade.lockedInProfit > 0
-                                  ? 'text-emerald-400'
-                                  : 'text-theme-secondary'
-                              }`}
-                            >
-                              {trade.lockedInProfit && trade.lockedInProfit > 0
-                                ? formatSignedMoney(trade.lockedInProfit, currency)
-                                : formatMoney(0, currency)}
-                            </span>
-                          </div>
+                          Auto-Sell Status ({targetStateLabel}): {trade.earlyExitReason}
                         </div>
                       )}
                     </div>
@@ -834,14 +813,15 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                             >
                               {isCall ? 'RISE' : 'FALL'}
                             </span>
-                            {isSold && (
+                            {trade.sellReason === 'TARGET_40_PERCENT' ? (
+                              <span className="text-[10px] text-emerald-400 font-bold">· +40% Target</span>
+                            ) : trade.sellReason === 'MANUAL' ? (
+                              <span className="text-[10px] text-cyan-400 font-semibold">· Manual Exit</span>
+                            ) : trade.sellReason === 'BROKER_EXPIRY' ? (
+                              <span className="text-[10px] text-theme-muted font-semibold">· Broker Expiry</span>
+                            ) : isSold ? (
                               <span className="text-[10px] text-cyan-400 font-semibold">· Early Exit</span>
-                            )}
-                            {trade.trailingStopEnabled && (
-                              <span className="text-[10px] text-amber-300 font-semibold flex items-center gap-1">
-                                · <ShieldCheck className="w-3 h-3 text-amber-400" /> TSL
-                              </span>
-                            )}
+                            ) : null}
                             <span className="text-[10px] text-theme-muted tabular-nums">
                               ·{' '}
                               {new Date(trade.timestamp).toLocaleString([], {
@@ -854,6 +834,11 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                           </div>
                           <div className="text-[10px] text-theme-secondary mt-0.5 tabular-nums truncate">
                             Entry {trade.entryPrice?.toFixed(decimals)} → Exit {trade.exitPrice?.toFixed(decimals) || '--'}
+                            {typeof trade.soldFor === 'number' && trade.soldFor > 0 && (
+                              <span className="text-emerald-400 ml-1.5">
+                                · Sold {formatMoney(trade.soldFor, currency)}
+                              </span>
+                            )}
                             {trade.exitReason && (
                               <span className="text-theme-muted ml-1.5">· {trade.exitReason}</span>
                             )}
@@ -889,13 +874,20 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                       <div className="px-3.5 py-3 surface-card border-t border-theme flex flex-wrap items-center justify-between gap-2.5">
                         <div className="text-[11px] text-theme-secondary space-y-1 tabular-nums">
                           <div>
-                            Stake: <strong className="text-theme-primary">{formatMoney(trade.amount, currency)}</strong> · Requested:{' '}
+                            Stake: <strong className="text-theme-primary">{formatMoney(trade.amount, currency)}</strong> · Duration:{' '}
                             <strong className="text-theme-primary">
                               {formatDurationLabel(
-                                trade.requestedDuration ?? trade.duration,
-                                trade.requestedDurationUnit ?? trade.durationUnit ?? 'minutes'
+                                trade.brokerConfirmedDuration ?? trade.requestedDuration ?? trade.duration,
+                                trade.brokerConfirmedDurationUnit ?? trade.requestedDurationUnit ?? trade.durationUnit ?? 'minutes'
                               )}
                             </strong>
+                            {typeof trade.soldFor === 'number' && trade.soldFor > 0 && (
+                              <span>
+                                {' '}
+                                · Sold For:{' '}
+                                <strong className="text-emerald-400">{formatMoney(trade.soldFor, currency)}</strong>
+                              </span>
+                            )}
                             {typeof trade.actualHoldingMs === 'number' && (
                               <span>
                                 {' '}
@@ -909,6 +901,13 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                           </div>
                           <div>
                             Mode: <strong className="text-theme-primary">{trade.mode}</strong>
+                            {trade.sellReason && (
+                              <span>
+                                {' '}
+                                · Exit Type:{' '}
+                                <strong className="text-cyan-400">{trade.sellReason}</strong>
+                              </span>
+                            )}
                             {trade.brokerConfirmedExpiryMs && (
                               <span>
                                 {' '}
@@ -916,16 +915,6 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                               </span>
                             )}
                           </div>
-                          {trade.durationAdjustmentReason && (
-                            <div className="text-[10px] text-amber-300">
-                              Adjusted from{' '}
-                              {formatDurationLabel(
-                                trade.originalRequestedDuration ?? trade.duration,
-                                trade.originalRequestedDurationUnit ?? trade.durationUnit ?? 'minutes'
-                              )}
-                              : {trade.durationAdjustmentReason}
-                            </div>
-                          )}
                         </div>
 
                         <button

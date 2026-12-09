@@ -11,9 +11,8 @@ import {
   Crosshair,
   Sliders,
   AlertTriangle,
-  ChevronDown,
-  ChevronUp,
   Info,
+  Lock,
 } from 'lucide-react';
 import {
   ACDEResult,
@@ -26,8 +25,13 @@ import {
 } from '../types/trading';
 import { TradeDurationUnit, SniperConfluenceResult } from '../types/sniper';
 import { PRESET_DURATIONS } from '../lib/sniperEngine';
-import { formatDurationLabel } from '../lib/adaptiveDurationEngine';
-import { TRAILING_STOP_PRESETS, DEFAULT_TRAILING_STOP_CONFIG } from '../lib/trailingStopEngine';
+import {
+  formatDurationLabel,
+  STRICT_MIN_DURATION_MINUTES,
+  STRICT_MAX_DURATION_MINUTES,
+} from '../lib/adaptiveDurationEngine';
+import { DEFAULT_TRAILING_STOP_CONFIG } from '../lib/trailingStopEngine';
+import { calculateTargetProfitAmount, calculateMinimumSaleValue } from '../lib/earlySellingEngine';
 import { sound } from '../lib/soundEngine';
 import { formatMoney, formatSignedMoney, stepStake } from '../lib/currency';
 import { triggerHaptic } from '../lib/haptics';
@@ -94,7 +98,7 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
   isSniperTriggerArmed = false,
   onToggleSniperTrigger,
   trailingStopConfig = DEFAULT_TRAILING_STOP_CONFIG,
-  onTrailingStopConfigChange,
+  onTrailingStopConfigChange: _onTrailingStopConfigChange,
   onOpenQuickSettings,
   acdeEvaluation = null,
   durationGovernanceMode = 'ADAPTIVE_AUTO',
@@ -106,15 +110,13 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
   const [activeDeckTab, setActiveDeckTab] = useState<'standard' | 'sniper'>(
     sniperSetup?.isPrimed ? 'sniper' : 'standard'
   );
-  const [selectedDurationUnit, setSelectedDurationUnit] = useState<TradeDurationUnit>(durationUnit);
   const [stakeInput, setStakeInput] = useState<string>(String(stake));
-  const [tslExpanded, setTslExpanded] = useState(false);
+  const [durationInput, setDurationInput] = useState<string>(String(duration));
+  const [durationError, setDurationError] = useState<string | null>(null);
 
   React.useEffect(() => {
-    if (durationUnit && durationUnit !== selectedDurationUnit) {
-      setSelectedDurationUnit(durationUnit);
-    }
-  }, [durationUnit, selectedDurationUnit]);
+    setDurationInput(String(duration));
+  }, [duration]);
 
   React.useEffect(() => {
     setStakeInput(String(stake));
@@ -125,7 +127,9 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
     return Array.from(new Set(base.filter((v) => v >= minStake && v <= maxStake))).slice(0, 6);
   }, [minStake, maxStake]);
 
-  const filteredPresets = PRESET_DURATIONS.filter((d) => d.unit === selectedDurationUnit);
+  const filteredPresets = PRESET_DURATIONS.filter((d) => d.unit === 'minutes');
+  const targetProfitAmount = calculateTargetProfitAmount(stake);
+  const minimumSaleValue = calculateMinimumSaleValue(stake);
 
   // Benchmark payout multiplier (~95% standard Rise/Fall benchmark on Deriv prior to live proposal)
   const benchmarkPayoutRate = 0.95;
@@ -150,12 +154,14 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
     sound.play('kelly_calc');
   };
 
-  const handleUnitTabChange = (unit: TradeDurationUnit) => {
-    setSelectedDurationUnit(unit);
-    const firstInUnit = PRESET_DURATIONS.find((d) => d.unit === unit);
-    if (firstInUnit) {
-      onDurationChange(firstInUnit.value, firstInUnit.unit);
+  const handleStrictDurationSelect = (mins: number) => {
+    if (!Number.isInteger(mins) || mins < STRICT_MIN_DURATION_MINUTES || mins > STRICT_MAX_DURATION_MINUTES) {
+      setDurationError(`Duration must be a whole integer between ${STRICT_MIN_DURATION_MINUTES} and ${STRICT_MAX_DURATION_MINUTES} minutes.`);
+      return;
     }
+    setDurationError(null);
+    setDurationInput(String(mins));
+    onDurationChange(mins, 'minutes');
     triggerHaptic('light');
     sound.play('click');
   };
@@ -536,39 +542,83 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
               </div>
             </div>
 
-            {acdeEvaluation?.wasAdjusted && acdeEvaluation.adjustmentReason && (
+            {acdeEvaluation?.action === 'HOLD' && acdeEvaluation.holdReason && (
               <div className="text-[11px] font-mono text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 rounded-lg">
-                Adjusted {formatDurationLabel(acdeEvaluation.originalDuration, acdeEvaluation.originalUnit)} →{' '}
-                {formatDurationLabel(acdeEvaluation.duration, acdeEvaluation.unit)}: {acdeEvaluation.adjustmentReason}
+                ACDE HOLD: {acdeEvaluation.holdReason}
               </div>
             )}
 
-            {/* Duration Unit Selector Tabs */}
-            <div className="grid grid-cols-5 gap-1 surface-muted p-1 rounded-lg border border-theme text-[11px] font-mono">
-              {([
-                { id: 'ticks', label: 'Ticks' },
-                { id: 'seconds', label: 'Sec' },
-                { id: 'minutes', label: 'Min' },
-                { id: 'hours', label: 'Hours' },
-                { id: 'days', label: 'Days' },
-              ] as const).map((tab) => (
+            {/* Locked Unit Policy & Manual Whole-Minute Stepper (45–59m) */}
+            <div className="flex items-center justify-between gap-2 surface-muted p-2 rounded-xl border border-theme text-[11px] font-mono">
+              <div className="flex flex-col min-w-0">
+                <span className="text-cyan-400 font-bold">Minutes (&quot;m&quot;) · Locked</span>
+                <span className="text-[10px] text-theme-muted">Allowed range: 45–59 whole mins</span>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
                 <button
-                  key={tab.id}
                   type="button"
-                  onClick={() => handleUnitTabChange(tab.id)}
-                  className={`min-h-[32px] py-1 rounded text-center font-bold transition-all ${
-                    selectedDurationUnit === tab.id
-                      ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                      : 'text-theme-secondary hover:text-theme-primary'
-                  }`}
+                  onClick={() => handleStrictDurationSelect(duration - 1)}
+                  disabled={duration <= STRICT_MIN_DURATION_MINUTES}
+                  className="min-h-[34px] min-w-[34px] surface-card hover:surface-elevated text-theme-secondary hover:text-theme-primary rounded-lg font-mono text-xs border border-theme disabled:opacity-40"
+                  aria-label="Decrease duration by 1 minute"
                 >
-                  {tab.label}
+                  −
                 </button>
-              ))}
+                <input
+                  type="number"
+                  min={STRICT_MIN_DURATION_MINUTES}
+                  max={STRICT_MAX_DURATION_MINUTES}
+                  step={1}
+                  value={durationInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDurationInput(val);
+                    const num = Number(val);
+                    if (
+                      Number.isInteger(num) &&
+                      num >= STRICT_MIN_DURATION_MINUTES &&
+                      num <= STRICT_MAX_DURATION_MINUTES
+                    ) {
+                      setDurationError(null);
+                      onDurationChange(num, 'minutes');
+                    } else if (val.trim() !== '') {
+                      setDurationError(`Rejected: ${val}m is outside strict 45–59 whole minutes.`);
+                    }
+                  }}
+                  onBlur={() => {
+                    const num = Number(durationInput);
+                    if (
+                      !Number.isInteger(num) ||
+                      num < STRICT_MIN_DURATION_MINUTES ||
+                      num > STRICT_MAX_DURATION_MINUTES
+                    ) {
+                      setDurationInput(String(duration));
+                    }
+                  }}
+                  aria-label="Contract duration in whole minutes (45 to 59)"
+                  className="w-14 min-h-[34px] text-center surface-card border border-theme rounded-lg text-theme-primary font-bold tabular-nums outline-none focus:border-cyan-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleStrictDurationSelect(duration + 1)}
+                  disabled={duration >= STRICT_MAX_DURATION_MINUTES}
+                  className="min-h-[34px] min-w-[34px] surface-card hover:surface-elevated text-cyan-400 rounded-lg font-mono text-xs border border-theme disabled:opacity-40"
+                  aria-label="Increase duration by 1 minute"
+                >
+                  +
+                </button>
+              </div>
             </div>
 
-            {/* Duration Presets */}
-            <div className="grid grid-cols-4 sm:grid-cols-5 gap-1.5">
+            {durationError && (
+              <div className="text-[10px] font-mono text-rose-300 bg-rose-500/10 border border-rose-500/30 px-2.5 py-1.5 rounded-lg">
+                {durationError}
+              </div>
+            )}
+
+            {/* Duration Presets (45m–59m Whole Minutes) */}
+            <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
               {filteredPresets.map((preset) => {
                 const isSelected = duration === preset.value && durationUnit === preset.unit;
 
@@ -576,11 +626,7 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
                   <button
                     key={`${preset.unit}-${preset.value}`}
                     type="button"
-                    onClick={() => {
-                      onDurationChange(preset.value, preset.unit);
-                      triggerHaptic('light');
-                      sound.play('click');
-                    }}
+                    onClick={() => handleStrictDurationSelect(preset.value)}
                     className={`min-h-[38px] py-1.5 rounded-xl text-xs font-mono font-bold transition-all border ${
                       isSelected
                         ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-black shadow-sm shadow-cyan-500/25'
@@ -594,159 +640,39 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
             </div>
           </div>
 
-          {/* Trailing Stop-Loss (Progressive Disclosure) */}
-          <div
-            className={`p-3 rounded-xl border transition-all ${
-              trailingStopConfig.enabled
-                ? 'bg-amber-500/10 border-amber-500/40'
-                : 'surface-muted border-theme'
-            }`}
-          >
+          {/* Target-Only +40% Auto-Sell Policy Card */}
+          <div className="p-3 rounded-xl border bg-emerald-500/10 border-emerald-500/35 flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <div
-                  className={`p-1.5 rounded-lg border shrink-0 ${
-                    trailingStopConfig.enabled
-                      ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
-                      : 'surface-card text-theme-secondary border-theme'
-                  }`}
-                >
-                  <ShieldCheck className="w-4 h-4" />
+                <div className="p-1.5 rounded-lg border bg-emerald-500/20 text-emerald-400 border-emerald-500/40 shrink-0">
+                  <Lock className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-mono font-bold text-theme-primary flex items-center gap-1.5 flex-wrap">
-                    <span>Trailing Stop & Lock</span>
-                    <span className={`text-[10px] font-bold ${trailingStopConfig.enabled ? 'text-amber-300' : 'text-theme-muted'}`}>
-                      · {trailingStopConfig.enabled
-                        ? `${trailingStopConfig.distanceType === 'PERCENT' ? `${trailingStopConfig.distanceValue}%` : `${trailingStopConfig.distanceValue}x ATR`} · ${trailingStopConfig.profitLockThresholdPercent ?? 50}% Lock`
-                        : 'OFF'}
-                    </span>
+                    <span>Target-Only +40% Auto-Sell</span>
+                    <span className="text-[10px] font-bold text-emerald-400">· ENFORCED</span>
                   </div>
                   <p className="text-[10px] text-theme-secondary font-mono truncate">
-                    {trailingStopConfig.enabled
-                      ? 'Ratchets stop favorably and secures target profit lock'
-                      : 'Optional dynamic stop & profit protection'}
+                    Trailing stop &amp; early-loss cuts disabled
                   </p>
                 </div>
               </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                {trailingStopConfig.enabled && (
-                  <button
-                    type="button"
-                    onClick={() => setTslExpanded((v) => !v)}
-                    className="p-1.5 rounded-lg surface-card border border-theme text-theme-secondary hover:text-theme-primary"
-                    aria-label={tslExpanded ? 'Collapse trailing stop presets' : 'Configure trailing stop presets'}
-                  >
-                    {tslExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={trailingStopConfig.enabled}
-                  aria-label="Toggle trailing stop-loss"
-                  onClick={() => {
-                    const nextState = !trailingStopConfig.enabled;
-                    onTrailingStopConfigChange?.({
-                      ...trailingStopConfig,
-                      enabled: nextState,
-                    });
-                    if (nextState) setTslExpanded(true);
-                    triggerHaptic('light');
-                    sound.play('toggle');
-                  }}
-                  className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                    trailingStopConfig.enabled ? 'bg-amber-500' : 'bg-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ease-in-out ${
-                      trailingStopConfig.enabled ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
             </div>
 
-            {trailingStopConfig.enabled && tslExpanded && (
-              <div className="mt-2.5 pt-2.5 border-t border-amber-500/20 flex flex-col gap-2">
-                <div className="text-[10px] text-amber-300 font-mono font-bold flex items-center justify-between">
-                  <span>Trailing Distance Preset</span>
-                  <span className="text-theme-primary">
-                    {trailingStopConfig.distanceType === 'PERCENT'
-                      ? `${trailingStopConfig.distanceValue}% Fixed`
-                      : `${trailingStopConfig.distanceValue}x ATR`}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                  {TRAILING_STOP_PRESETS.map((preset) => {
-                    const isSelected =
-                      trailingStopConfig.distanceType === preset.config.distanceType &&
-                      trailingStopConfig.distanceValue === preset.config.distanceValue;
-
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          onTrailingStopConfigChange?.({
-                            ...trailingStopConfig,
-                            enabled: true,
-                            distanceType: preset.config.distanceType,
-                            distanceValue: preset.config.distanceValue,
-                          });
-                          triggerHaptic('light');
-                          sound.play('click');
-                        }}
-                        title={preset.description}
-                        className={`min-h-[34px] px-2 py-1 rounded-lg text-[10px] font-mono font-bold transition-all text-center border ${
-                          isSelected
-                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-black'
-                            : 'surface-card text-theme-secondary border-theme hover:text-theme-primary'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="pt-2 border-t border-amber-500/20 flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between text-[10px] font-mono">
-                    <span className="text-amber-300 font-bold">Profit Lock Threshold</span>
-                    <span className="text-emerald-400 font-bold">
-                      {trailingStopConfig.profitLockThresholdPercent ?? 50}% of Target
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {[25, 50, 75, 100].map((pct) => (
-                      <button
-                        key={pct}
-                        type="button"
-                        onClick={() => {
-                          onTrailingStopConfigChange?.({
-                            ...trailingStopConfig,
-                            profitLockEnabled: true,
-                            profitLockThresholdPercent: pct,
-                          });
-                          triggerHaptic('light');
-                          sound.play('click');
-                        }}
-                        className={`min-h-[32px] py-1 rounded text-[10px] font-mono font-bold border transition-all ${
-                          (trailingStopConfig.profitLockThresholdPercent ?? 50) === pct
-                            ? 'bg-amber-500/25 text-amber-200 border-amber-500/60 font-black'
-                            : 'surface-card text-theme-secondary border-theme hover:text-theme-primary'
-                        }`}
-                      >
-                        {pct}%
-                      </button>
-                    ))}
-                  </div>
-                </div>
+            <div className="grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums pt-1.5 border-t border-emerald-500/20">
+              <div className="surface-card px-2.5 py-1.5 rounded-lg border border-theme flex flex-col">
+                <span className="text-[10px] text-theme-muted">+40% Net Profit Target</span>
+                <span className="text-emerald-400 font-bold">
+                  {formatSignedMoney(targetProfitAmount, currency)}
+                </span>
               </div>
-            )}
+              <div className="surface-card px-2.5 py-1.5 rounded-lg border border-theme flex flex-col">
+                <span className="text-[10px] text-theme-muted">Min Auto-Sale (1.40x)</span>
+                <span className="text-cyan-400 font-bold">
+                  {formatMoney(minimumSaleValue, currency)}
+                </span>
+              </div>
+            </div>
           </div>
 
           {/* Honest Estimated Payout Benchmark vs Broker Proposal */}

@@ -18,9 +18,7 @@ import { formatMoney, stepStake } from '../lib/currency';
 import { triggerHaptic } from '../lib/haptics';
 import { useTerminalSettings } from '../context/TerminalSettingsContext';
 
-const MOBILE_CYCLE_PRESETS = PRESET_DURATIONS.filter((p) =>
-  ['5 Ticks', '15s', '30s', '2m', '5m', '15m', '1h', '1d'].includes(p.label)
-);
+const MOBILE_CYCLE_PRESETS = PRESET_DURATIONS;
 
 interface MobileExecutionBarProps {
   stake: number;

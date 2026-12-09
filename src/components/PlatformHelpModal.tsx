@@ -110,7 +110,7 @@ export const PlatformHelpModal: React.FC<PlatformHelpModalProps> = ({ isOpen, on
                 <strong className="text-theme-primary">AI Direction Match Gate:</strong> Optional safety check requiring AI and consensus alignment.
               </li>
               <li>
-                <strong className="text-theme-primary">ACDE Duration Engine:</strong> Selects broker-verified ticks, seconds, or minutes matching current volatility.
+                <strong className="text-theme-primary">ACDE Duration Engine:</strong> Selects broker-verified whole-minute contracts strictly within 45–59 minutes paired with +40% net-profit target-only automatic resale.
               </li>
               <li>
                 <strong className="text-theme-primary">Post-Trade Debrief:</strong> Generates structured performance critiques on settled contracts.

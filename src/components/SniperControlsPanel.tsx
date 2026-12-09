@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { SniperConfluenceResult, TradeDurationUnit } from '../types/sniper';
 import { PRESET_DURATIONS } from '../lib/sniperEngine';
+import { STRICT_MIN_DURATION_MINUTES, STRICT_MAX_DURATION_MINUTES } from '../lib/adaptiveDurationEngine';
+import { calculateMinimumSaleValue } from '../lib/earlySellingEngine';
 import { sound } from '../lib/soundEngine';
 import { voice } from '../lib/voiceEngine';
 import { formatMoney } from '../lib/currency';
@@ -54,12 +56,7 @@ export const SniperControlsPanel: React.FC<SniperControlsPanelProps> = ({
   onToggleSniperTrigger,
 }) => {
   const [showFactors, setShowFactors] = useState(false);
-  const [selectedUnit, setSelectedUnit] = useState<TradeDurationUnit>(durationUnit);
   const [isSpeaking, setIsSpeaking] = useState<boolean>(voice.getIsSpeaking());
-
-  useEffect(() => {
-    setSelectedUnit(durationUnit);
-  }, [durationUnit]);
 
   useEffect(() => {
     const unsub = voice.subscribeSpeaking((speaking) => {
@@ -68,7 +65,8 @@ export const SniperControlsPanel: React.FC<SniperControlsPanelProps> = ({
     return () => unsub();
   }, []);
 
-  const filteredPresets = PRESET_DURATIONS.filter((d) => d.unit === selectedUnit);
+  const filteredPresets = PRESET_DURATIONS.filter((d) => d.unit === 'minutes');
+  const minSaleValue = calculateMinimumSaleValue(stake);
 
   const handleSniperAudioBrief = () => {
     triggerHaptic('light');
@@ -88,20 +86,12 @@ export const SniperControlsPanel: React.FC<SniperControlsPanelProps> = ({
     }
   };
 
-  const handleUnitTab = (unit: TradeDurationUnit) => {
-    setSelectedUnit(unit);
-    const firstInUnit = PRESET_DURATIONS.find((d) => d.unit === unit);
-    if (firstInUnit) {
-      onDurationChange(firstInUnit.value, firstInUnit.unit);
-    }
-    triggerHaptic('light');
-    sound.play('click');
-  };
-
   const handleApplyAdaptiveDuration = () => {
     const rec = sniperSetup.recommendedDuration;
-    setSelectedUnit(rec.unit);
-    onDurationChange(rec.value, rec.unit);
+    if (rec.action === 'HOLD' || rec.unit !== 'minutes' || rec.value < STRICT_MIN_DURATION_MINUTES || rec.value > STRICT_MAX_DURATION_MINUTES) {
+      return;
+    }
+    onDurationChange(rec.value, 'minutes');
     triggerHaptic('light');
     sound.play('toggle');
   };
@@ -288,33 +278,18 @@ export const SniperControlsPanel: React.FC<SniperControlsPanelProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-5 gap-1 surface-card p-1 rounded-lg border border-theme text-[11px] font-mono">
-          {([
-            { id: 'ticks', label: 'Ticks' },
-            { id: 'seconds', label: 'Sec' },
-            { id: 'minutes', label: 'Min' },
-            { id: 'hours', label: 'Hours' },
-            { id: 'days', label: 'Days' },
-          ] as const).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => handleUnitTab(tab.id)}
-              className={`min-h-[30px] py-1 rounded text-center font-bold transition-all ${
-                selectedUnit === tab.id
-                  ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                  : 'text-theme-secondary hover:text-theme-primary'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        <div className="flex items-center justify-between surface-card px-2.5 py-1.5 rounded-lg border border-theme text-[11px] font-mono">
+          <span className="text-cyan-400 font-bold">45–59m Whole Minutes</span>
+          <span className="text-emerald-400 font-semibold tabular-nums">
+            Auto-Sell @ {formatMoney(minSaleValue, currency)} (+40%)
+          </span>
         </div>
 
-        <div className="grid grid-cols-4 sm:grid-cols-5 gap-1.5">
+        <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
           {filteredPresets.map((preset) => {
             const isSelected = duration === preset.value && durationUnit === preset.unit;
             const isAdaptive =
+              sniperSetup.recommendedDuration.action !== 'HOLD' &&
               sniperSetup.recommendedDuration.value === preset.value &&
               sniperSetup.recommendedDuration.unit === preset.unit;
 
@@ -323,7 +298,7 @@ export const SniperControlsPanel: React.FC<SniperControlsPanelProps> = ({
                 key={`${preset.unit}-${preset.value}`}
                 type="button"
                 onClick={() => {
-                  onDurationChange(preset.value, preset.unit);
+                  onDurationChange(preset.value, 'minutes');
                   triggerHaptic('light');
                   sound.play('click');
                 }}

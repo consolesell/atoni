@@ -533,21 +533,29 @@ function normalizeServerDurationRecommendation(
   }
 ) {
   const now = ctx.now ?? Date.now();
-  const validUnits = new Set(["ticks", "seconds", "minutes", "hours", "days"]);
-  const unit = validUnits.has(String(raw?.unit || "").toLowerCase())
-    ? String(raw.unit).toLowerCase()
-    : "minutes";
+  const unit = String(raw?.unit || "").trim().toLowerCase();
   const value = Number(raw?.value);
-  const safeVal = Number.isFinite(value) && value > 0 ? Math.round(value) : 3;
+  // Strict 45-59 whole minutes policy: reject invalid units, fractional values, unitless values, or out-of-range durations
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    unit !== "minutes" ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value < 45 ||
+    value > 59
+  ) {
+    return null;
+  }
   const conf = Number(raw?.confidence);
   const safeConf = Number.isFinite(conf)
     ? Math.max(20, Math.min(100, conf <= 1 ? Math.round(conf * 100) : Math.round(conf)))
     : Math.round(ctx.confidence ?? 62);
-  const label = unit === "ticks" ? `${safeVal} Ticks` : `${safeVal}${unit[0]}`;
+  const label = `${value}m`;
 
   return {
-    value: safeVal,
-    unit,
+    value,
+    unit: "minutes" as const,
     confidence: safeConf,
     strategyId: ctx.strategyId || "gemini_quant_advisor",
     strategyVersion: ctx.strategyVersion || "v4.1.0-baseline",
@@ -557,7 +565,7 @@ function normalizeServerDurationRecommendation(
     timeframeContext: ctx.granularity ? `Chart ${ctx.granularity}s (decoupled)` : "Market structure",
     expectedHoldingWindow: String(raw?.expected_holding_window || label),
     validUntil: now + 120_000,
-    rationale: String(raw?.rationale || `Regime-aligned ${label} duration recommendation`),
+    rationale: String(raw?.rationale || `Regime-aligned ${label} duration recommendation (strict 45-59m)`),
     source: ctx.source,
   };
 }
@@ -614,13 +622,13 @@ function calculateAlgorithmicFallbackPrediction(body: any) {
   const support = indicators?.bbNow?.lower ?? currentPrice * 0.995;
   const resistance = indicators?.bbNow?.upper ?? currentPrice * 1.005;
 
-  // Dynamic structured horizon based on regime/volatility instead of flat 15m preset
+  // Dynamic structured horizon strictly inside 45-59 whole minutes
   const recHorizon =
     regime?.type === "HIGH_VOLATILITY" || vol > 0.005
-      ? { value: 45, unit: "seconds", rationale: "High turbulence favors tight 45s exposure" }
+      ? { value: 45, unit: "minutes", rationale: "High volatility favors minimum strict 45m window" }
       : regime?.type === "STRONG_UPTREND" || regime?.type === "STRONG_DOWNTREND"
-      ? { value: 5, unit: "minutes", rationale: "Persistent directional trend favors 5m continuation window" }
-      : { value: 3, unit: "minutes", rationale: "Balanced mean-reverting cadence supports 3m horizon" };
+      ? { value: 57, unit: "minutes", rationale: "Persistent directional trend favors 57m continuation window" }
+      : { value: 50, unit: "minutes", rationale: "Balanced mean-reverting cadence supports 50m horizon" };
 
   const duration_recommendation = normalizeServerDurationRecommendation(recHorizon, {
     symbol,
@@ -639,8 +647,8 @@ function calculateAlgorithmicFallbackPrediction(body: any) {
     recommendation,
     confidence_score: confidence,
     ai_predicted_win_probability: winProb,
-    suggested_duration: duration_recommendation.value,
-    suggested_duration_unit: duration_recommendation.unit,
+    suggested_duration: duration_recommendation?.value,
+    suggested_duration_unit: duration_recommendation?.unit,
     duration_recommendation,
     regime_verdict: regime?.type ? `${regime.type.replace(/_/g, " ")} Structure` : "Trend Equilibrium",
     primary_catalyst: catalyst,
@@ -694,7 +702,7 @@ app.post("/api/ai/predict", async (req, res) => {
 
   try {
     const prompt = `You are the Chief Quantitative Market Strategist for Deriv Rise/Fall trading.
-Analyze the following live technical dataset for asset "${symbol}" (chart context ${granularity}s — note chart timeframe is NOT equal to contract expiry; select an explicit expiry value and unit in ticks, seconds, minutes, hours, or days independently).
+Analyze the following live technical dataset for asset "${symbol}" (chart context ${granularity}s — note chart timeframe is NOT equal to contract expiry; select a whole-minute contract expiry strictly between 45 and 59 minutes inclusive with unit "minutes").
 
 Market State:
 - Asset: ${symbol}
@@ -706,13 +714,13 @@ Market State:
 - Technical Indicators: ${JSON.stringify(cleanIndicators)}
 - Recent 5 Candles (OHLC): ${JSON.stringify(recentCandles?.slice(-5) || [])}
 
-Provide your response strictly complying with the specified JSON schema, including structured duration_recommendation with explicit unit (ticks, seconds, minutes, hours, or days). Determine if this setup justifies BUY (CALL), SELL (PUT), or HOLD.`;
+Provide your response strictly complying with the specified JSON schema, including structured duration_recommendation with value an integer in 45..59 and explicit unit "minutes". Determine if this setup justifies BUY (CALL), SELL (PUT), or HOLD.`;
 
     const response = await generateWithModelFallback({
       req,
       contents: prompt,
       config: {
-        systemInstruction: "You are an elite quantitative trading AI specializing in synthetic indices and forex micro-structure, candlestick geometry, momentum divergence, and volatility regimes. Always output explicit duration units (ticks|seconds|minutes|hours|days).",
+        systemInstruction: "You are an elite quantitative trading AI specializing in synthetic indices and forex micro-structure, candlestick geometry, momentum divergence, and volatility regimes. Always output duration_recommendation with whole integer value strictly between 45 and 59 and unit 'minutes'.",
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.OBJECT,
@@ -731,13 +739,13 @@ Provide your response strictly complying with the specified JSON schema, includi
             },
             duration_recommendation: {
               type: Type.OBJECT,
-              description: "Structured contract duration recommendation with explicit unit",
+              description: "Structured contract duration recommendation strictly between 45 and 59 whole minutes",
               properties: {
-                value: { type: Type.INTEGER, description: "Positive integer duration value" },
+                value: { type: Type.INTEGER, description: "Whole integer minutes between 45 and 59 inclusive" },
                 unit: {
                   type: Type.STRING,
-                  enum: ["ticks", "seconds", "minutes", "hours", "days"],
-                  description: "Explicit duration unit",
+                  enum: ["minutes"],
+                  description: "Must be 'minutes'",
                 },
                 confidence: { type: Type.NUMBER, description: "Duration confidence 0-100" },
                 expected_holding_window: { type: Type.STRING },
@@ -799,12 +807,22 @@ Provide your response strictly complying with the specified JSON schema, includi
       }
     );
 
+    const safeRecommendation =
+      duration_recommendation === null && parsed.recommendation !== "HOLD"
+        ? "HOLD"
+        : parsed.recommendation;
+
     const result = {
       success: true,
       parsed_ok: true,
       ...parsed,
-      suggested_duration: duration_recommendation.value,
-      suggested_duration_unit: duration_recommendation.unit,
+      recommendation: safeRecommendation,
+      reason:
+        duration_recommendation === null && parsed.recommendation !== "HOLD"
+          ? `${parsed.reason || "AI prediction"} (Rejected invalid duration outside strict 45–59m minutes policy; switched to HOLD.)`
+          : parsed.reason,
+      suggested_duration: duration_recommendation?.value,
+      suggested_duration_unit: duration_recommendation?.unit,
       duration_recommendation,
       context: predictionContext
         ? { ...predictionContext, responseTimestamp: Date.now() }
@@ -963,7 +981,7 @@ const tradingFunctionDeclarations = [
   },
   {
     name: "execute_trade",
-    description: "Execute a calibrated Rise (CALL) or Fall (PUT) trade contract.",
+    description: "Execute a calibrated Rise (CALL) or Fall (PUT) trade contract strictly within 45 to 59 whole minutes.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -972,13 +990,13 @@ const tradingFunctionDeclarations = [
           description: "'CALL' for Rise or 'PUT' for Fall.",
         },
         duration: {
-          type: Type.NUMBER,
-          description: "Duration of the contract.",
+          type: Type.INTEGER,
+          description: "Whole-minute duration strictly between 45 and 59 inclusive.",
         },
         durationUnit: {
           type: Type.STRING,
-          enum: ["ticks", "seconds", "minutes", "hours", "days"],
-          description: "Explicit duration unit: 'ticks', 'seconds', 'minutes', 'hours', or 'days'. Required when duration is supplied.",
+          enum: ["minutes"],
+          description: "Explicit duration unit: must be 'minutes'. Required when duration is supplied.",
         },
         stake: {
           type: Type.NUMBER,
@@ -986,7 +1004,7 @@ const tradingFunctionDeclarations = [
         },
         rationale: {
           type: Type.STRING,
-          description: "Reasoning for the trade and horizon.",
+          description: "Reasoning for the trade and 45-59m horizon.",
         },
       },
       required: ["direction"],
@@ -1051,7 +1069,7 @@ const tradingFunctionDeclarations = [
   },
   {
     name: "request_early_selling_evaluation",
-    description: "Evaluate all open contracts against active early-selling profit-protection policies.",
+    description: "Evaluate all open contracts against the strict +40% net profit target-only automatic selling rule.",
     parameters: {
       type: Type.OBJECT,
       properties: {},
@@ -1498,10 +1516,10 @@ Evaluate:
             confidence: { type: Type.NUMBER, description: "Confidence between 0 and 100" },
             duration_recommendation: {
               type: Type.OBJECT,
-              description: "Structured contract duration recommendation with explicit unit",
+              description: "Structured contract duration recommendation strictly between 45 and 59 whole minutes",
               properties: {
-                value: { type: Type.INTEGER },
-                unit: { type: Type.STRING, enum: ["ticks", "seconds", "minutes", "hours", "days"] },
+                value: { type: Type.INTEGER, description: "Whole integer minutes 45-59 inclusive" },
+                unit: { type: Type.STRING, enum: ["minutes"] },
                 confidence: { type: Type.NUMBER },
                 expected_holding_window: { type: Type.STRING },
                 rationale: { type: Type.STRING },
@@ -1552,7 +1570,14 @@ Evaluate:
         now: Date.now(),
       }
     );
-    res.json({ success: true, ...parsed, duration_recommendation });
+    const safeAction =
+      duration_recommendation === null && parsed.action !== "HOLD" ? "HOLD" : parsed.action;
+    res.json({
+      success: true,
+      ...parsed,
+      action: safeAction,
+      duration_recommendation,
+    });
   } catch (err: any) {
     console.warn("Subagent step fallback:", err?.message);
     const rsi = req.body?.marketContext?.indicators?.rsiNow ?? 50;
@@ -1593,8 +1618,8 @@ Evaluate:
 
     const duration_recommendation = normalizeServerDurationRecommendation(
       action === "HOLD"
-        ? { value: 3, unit: "minutes", rationale: "Consolidation baseline watch window" }
-        : { value: 2, unit: "minutes", rationale: "Mean-reversion RSI snap horizon" },
+        ? { value: 50, unit: "minutes", rationale: "Consolidation baseline watch window (strict 45-59m)" }
+        : { value: 45, unit: "minutes", rationale: "Mean-reversion RSI snap horizon (strict 45-59m)" },
       {
         symbol: recommended_symbol,
         regimeType: req.body?.marketContext?.regime?.type,

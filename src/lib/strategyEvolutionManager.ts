@@ -46,9 +46,9 @@ export const BASELINE_STRATEGY_PARAMETERS: StrategyParameters = {
   rsiOverbought: 70,
   rsiOversold: 30,
   earlyExit: {
-    profitTargetPercent: 60,
-    profitLockTriggerPercent: 35,
-    profitProtectionDrawdownPercent: 40,
+    profitTargetPercent: 40,
+    profitLockTriggerPercent: 40,
+    profitProtectionDrawdownPercent: 0,
     maxLossPercent: 50,
   },
 };
@@ -547,6 +547,11 @@ export class StrategyEvolutionManager {
     if (p.minConfidence < 0.35 || p.minConfidence > 0.9) {
       rejections.push(`Proposed minConfidence (${p.minConfidence}) outside safe 0.35–0.90 range.`);
     }
+    if (p.earlyExit?.profitTargetPercent !== 40) {
+      rejections.push(
+        `Target-only +40% auto-sell threshold cannot be modified or lowered (received ${p.earlyExit?.profitTargetPercent}%).`
+      );
+    }
 
     // Evaluate against historical settled trades
     const settled = params.closedTrades.filter((t) => isSettledClosedResult(t.result));
@@ -638,13 +643,15 @@ export class StrategyEvolutionManager {
       consensusThreshold: nextConsensus,
       earlyExit: {
         ...active.parameters.earlyExit,
-        profitLockTriggerPercent: Math.max(25, active.parameters.earlyExit.profitLockTriggerPercent - 5),
+        profitTargetPercent: 40,
+        profitLockTriggerPercent: 40,
+        profitProtectionDrawdownPercent: 0,
       },
     };
 
     return this.validateCandidateProposal({
       proposedParameters,
-      rationale: `Tightened minConfidence to ${Math.round(nextMinConf * 100)}% and profit protection trigger to +${proposedParameters.earlyExit.profitLockTriggerPercent}% from ${settled.length} closed trades.`,
+      rationale: `Tightened minConfidence to ${Math.round(nextMinConf * 100)}% while preserving strict +40% target-only exit rule across ${settled.length} closed trades.`,
       closedTrades,
     });
   }

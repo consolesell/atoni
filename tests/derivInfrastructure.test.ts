@@ -961,13 +961,13 @@ test('19. Options API underlying_symbol proposal, verified quote expiry, correla
     subscription: { id: 'sub_bal_777' },
   });
 
-  // 1. Options API OTP session sends underlying_symbol (not legacy symbol)
+  // 1. Options API OTP session sends underlying_symbol (not legacy symbol) with strict 45m duration
   const propPromise = wsClient.requestProposalQuote({
     symbol: '1HZ10V',
     amount: 5,
     contract_type: 'CALL',
-    duration: 5,
-    duration_unit: 't',
+    duration: 45,
+    duration_unit: 'm',
   });
   const propReq = sock.sentPayloads.find((p) => p.proposal === 1);
   assert.ok(propReq, 'Proposal payload must be sent');
@@ -985,7 +985,7 @@ test('19. Options API underlying_symbol proposal, verified quote expiry, correla
       spot: 100.25,
       spot_time: nowSec,
       date_start: nowSec,
-      date_expiry: nowSec + 10,
+      date_expiry: nowSec + 45 * 60,
       valid_until: nowSec + 8,
       underlying_symbol: '1HZ10V',
     },
@@ -994,6 +994,7 @@ test('19. Options API underlying_symbol proposal, verified quote expiry, correla
   const quote = await propPromise;
   assert.equal(quote.proposalId, 'prop_abc_123');
   assert.equal(quote.askPrice, 5.05);
+  assert.equal(quote.brokerDurationVerified, true);
   assert.ok(quote.expiresAt <= (nowSec + 8) * 1000);
   assert.ok(quote.spotTimeMs);
 
@@ -1024,8 +1025,8 @@ test('19. Options API underlying_symbol proposal, verified quote expiry, correla
     symbol: '1HZ10V',
     amount: 5,
     contract_type: 'CALL',
-    duration: 5,
-    duration_unit: 't',
+    duration: 45,
+    duration_unit: 'm',
   });
   const stalePropReq = sock.sentPayloads.filter((p) => p.proposal === 1).pop();
   sock.triggerMessage({
@@ -1035,10 +1036,34 @@ test('19. Options API underlying_symbol proposal, verified quote expiry, correla
       id: 'prop_stale_spot',
       ask_price: 5.0,
       spot_time: nowSec - 30,
-      date_expiry: nowSec + 60,
+      date_start: nowSec,
+      date_expiry: nowSec + 45 * 60,
     },
   });
   await assert.rejects(stalePropPromise, /stale/i);
+
+  // Rejects out-of-range duration (5 ticks) under strict 45-59m verification
+  const tickPropPromise = wsClient.requestProposalQuote({
+    symbol: '1HZ10V',
+    amount: 5,
+    contract_type: 'CALL',
+    duration: 5,
+    duration_unit: 't',
+  });
+  const tickPropReq = sock.sentPayloads.filter((p) => p.proposal === 1).pop();
+  sock.triggerMessage({
+    req_id: tickPropReq.req_id,
+    msg_type: 'proposal',
+    proposal: {
+      id: 'prop_tick_rejected',
+      ask_price: 5.0,
+      spot_time: nowSec,
+      date_start: nowSec,
+      date_expiry: nowSec + 10,
+      underlying_symbol: '1HZ10V',
+    },
+  });
+  await assert.rejects(tickPropPromise, /45.*59|Strict/i);
 
   // 2. buyProposal uses proposal ID, quote askPrice as max price, attaches req_id, and subscribes POC by contract_id
   const buyPromise = wsClient.buyProposal({

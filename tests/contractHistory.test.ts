@@ -55,8 +55,10 @@ function makeTrade(overrides: Partial<TradeRecord> = {}): TradeRecord {
     confidence: 0.78,
     agent: 'Consensus',
     regime: 'UPTREND',
-    duration: 3,
+    duration: 45,
     durationUnit: 'minutes',
+    requestedDuration: 45,
+    requestedDurationUnit: 'minutes',
     entryPrice: 1000.25,
     ...overrides,
   };
@@ -137,8 +139,9 @@ test('H3. ExecutionController rejects missing contract_id, keys by real contract
     getSelectedAccountId: () => 'VRTC1122',
     getBalanceSnapshot: () => createFreshBalanceSnapshot(500),
     areRequiredSubscriptionsActive: () => true,
-    requestProposalQuote: async ({ amount, symbol }) => {
+    requestProposalQuote: async ({ amount, symbol, duration, duration_unit }) => {
       const now = Date.now();
+      const unitMs = duration_unit === 'minutes' ? duration * 60_000 : duration * 1000;
       return {
         proposalId: `prop_${now}`,
         askPrice: amount,
@@ -148,7 +151,7 @@ test('H3. ExecutionController rejects missing contract_id, keys by real contract
         fetchedAt: now,
         expiresAt: now + 15_000,
         dateStartMs: now,
-        dateExpiryMs: now + 180_000,
+        dateExpiryMs: now + unitMs,
         symbol,
         brokerDurationVerified: true,
       };
@@ -180,44 +183,72 @@ test('H3. ExecutionController rejects missing contract_id, keys by real contract
     symbol: '1HZ10V',
     contractType: 'CALL',
     stake: 5,
-    duration: 3,
+    duration: 45,
     durationUnit: 'minutes',
   });
   assert.equal(badRes.executed, false);
   assert.equal(badRes.status, 'FAILED');
 
-  // Valid purchase -> canonical contract_id key != proposalId
+  // Valid purchase -> canonical contract_id key != proposalId, +40% target populated
   returnMissingContractId = false;
   const okRes = await controller.executePurchase({
     source: 'MANUAL',
     symbol: '1HZ10V',
     contractType: 'CALL',
     stake: 5,
-    duration: 3,
+    duration: 45,
     durationUnit: 'minutes',
   });
   assert.equal(okRes.executed, true);
   assert.equal(okRes.tradeRecord?.id, '778899');
   assert.equal(okRes.tradeRecord?.contract_id, 778899);
+  assert.equal(okRes.tradeRecord?.targetProfitAmount, 2);
+  assert.equal(okRes.tradeRecord?.minimumSaleValue, 7);
+  assert.equal(okRes.tradeRecord?.targetSellState, 'MONITORING');
   assert.notEqual(okRes.tradeRecord?.id, okRes.tradeRecord?.proposalId);
 
   // Sell blocked cleanly when isValidToSell is false
   const blockedSell = await controller.executeSell({
     source: 'EARLY_SELLING',
-    trade: makeTrade({ id: '778899', contract_id: 778899, isValidToSell: false }),
-    reason: 'Test TSL',
+    trade: makeTrade({ id: '778899', contract_id: 778899, isValidToSell: false, isDerivRealTime: true, bidPrice: 7.0 }),
+    policyTriggered: 'TARGET_40_PERCENT',
+    reason: 'Target +40% attempt without valid_to_sell',
   });
   assert.equal(blockedSell.sold, false);
 
-  // Sell succeeds when isValidToSell is true
-  const okSell = await controller.executeSell({
+  // Autonomous early sell below +40% ($3.20 on $5 stake) is strictly rejected
+  const blockedSubTargetAutoSell = await controller.executeSell({
     source: 'EARLY_SELLING',
+    trade: makeTrade({ id: '778899', contract_id: 778899, isValidToSell: true, isDerivRealTime: true, bidPrice: 3.2 }),
+    policyTriggered: 'TARGET_40_PERCENT',
+    minPrice: 3.2,
+    reason: 'Below target',
+  });
+  assert.equal(blockedSubTargetAutoSell.sold, false);
+
+  // Autonomous +40% sell succeeds cleanly when live bid >= 1.40x stake ($7.00 on $5)
+  const autoTargetSell = await controller.executeSell({
+    source: 'EARLY_SELLING',
+    trade: makeTrade({ id: '778899', contract_id: 778899, isValidToSell: true, isDerivRealTime: true, bidPrice: 7.0 }),
+    policyTriggered: 'TARGET_40_PERCENT',
+    minPrice: 7.0,
+    reason: '+40% profit target achieved',
+  });
+  assert.equal(autoTargetSell.sold, true);
+  assert.equal(autoTargetSell.soldFor, 7.0);
+  assert.equal(autoTargetSell.profit, 2.0);
+  assert.equal(autoTargetSell.sellReason, 'TARGET_40_PERCENT');
+
+  // Independent manual resale remains permitted at operator price when isValidToSell is true
+  const manualSell = await controller.executeSell({
+    source: 'MANUAL',
     trade: makeTrade({ id: '778899', contract_id: 778899, isValidToSell: true }),
     minPrice: 3.2,
-    reason: 'Test TSL',
+    reason: 'Manual operator exit',
   });
-  assert.equal(okSell.sold, true);
-  assert.equal(okSell.soldFor, 3.2);
+  assert.equal(manualSell.sold, true);
+  assert.equal(manualSell.soldFor, 3.2);
+  assert.equal(manualSell.sellReason, 'MANUAL');
 });
 
 test('H4. Late POC enrichment merges cleanly without reverting terminal outcome or double-counting StrategyEvolution', () => {
@@ -229,8 +260,12 @@ test('H4. Late POC enrichment merges cleanly without reverting terminal outcome 
     contract_id: 881122,
     result: 'SOLD',
     earlyExited: true,
-    profit: 1.5,
-    sellPrice: 6.5,
+    sellReason: 'TARGET_40_PERCENT',
+    targetProfitAmount: 2.0,
+    minimumSaleValue: 7.0,
+    targetSellState: 'BROKER_CONFIRMED_SOLD',
+    profit: 2.0,
+    sellPrice: 7.0,
     exitPrice: undefined,
     settlementSource: 'SELL_RESPONSE',
   });
@@ -239,23 +274,25 @@ test('H4. Late POC enrichment merges cleanly without reverting terminal outcome 
     id: '881122',
     contract_id: '881122',
     result: 'WIN',
-    profit: 1.52,
+    profit: 2.02,
     exitPrice: 1004.88,
     exitSpot: 1004.88,
     settlementSource: 'POC_STREAM',
   });
 
   const merged = mergeTradeRecords(initialSell, latePocEnrichment);
-  // Preserves SOLD badge since earlyExited was true, while picking up authoritative exitPrice & profit
+  // Preserves SOLD badge and TARGET_40_PERCENT reason while picking up authoritative exitPrice & profit
   assert.equal(merged.result, 'SOLD');
   assert.equal(merged.earlyExited, true);
+  assert.equal(merged.sellReason, 'TARGET_40_PERCENT');
   assert.equal(merged.exitPrice, 1004.88);
-  assert.equal(merged.profit, 1.52);
+  assert.equal(merged.profit, 2.02);
 
   // Stale PENDING update cannot revert terminal SOLD outcome
   const revertedAttempt = mergeTradeRecords(merged, { id: '881122', result: 'PENDING', profit: 0 });
   assert.equal(revertedAttempt.result, 'SOLD');
-  assert.equal(revertedAttempt.profit, 1.52);
+  assert.equal(revertedAttempt.profit, 2.02);
+  assert.equal(revertedAttempt.sellReason, 'TARGET_40_PERCENT');
 
   // StrategyEvolutionManager deduplicates same contract_id
   strategy.recordCompletedTrade(merged, false);

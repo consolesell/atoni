@@ -839,8 +839,10 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.fillText(pnlText, width - padding.right + 4, yEntry + 4);
 
         // D. Projected Expiry Timeline Target & Shaded Lifespan Corridor
-        const durationSec = Math.max(30, (trade.duration || 1) * 60);
-        const expiryEpoch = tradeEpoch + durationSec;
+        const expiryEpoch =
+          typeof trade.brokerConfirmedExpiryMs === 'number' && Number.isFinite(trade.brokerConfirmedExpiryMs)
+            ? Math.floor(trade.brokerConfirmedExpiryMs / 1000)
+            : tradeEpoch + Math.max(2700, (trade.duration || 45) * 60);
         const xExpiry = epochToX(expiryEpoch);
 
         if (xEntry !== null && xExpiry !== null) {
@@ -971,7 +973,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           const tradeEpoch = Math.floor(new Date(trade.timestamp).getTime() / 1000);
           const exitEpoch = trade.holdMs
             ? tradeEpoch + Math.floor(trade.holdMs / 1000)
-            : tradeEpoch + Math.max(30, (trade.duration || 1) * 60);
+            : typeof trade.brokerConfirmedExpiryMs === 'number' && Number.isFinite(trade.brokerConfirmedExpiryMs)
+            ? Math.floor(trade.brokerConfirmedExpiryMs / 1000)
+            : tradeEpoch + Math.max(2700, (trade.duration || 45) * 60);
 
           const xEntry = epochToX(tradeEpoch);
           const yEntry = priceToY(trade.entryPrice);

@@ -118,27 +118,36 @@ export function parseVoiceTradeCommand(transcript: string): VoiceTradeCommand | 
   const text = transcript.trim();
   const lower = text.toLowerCase();
 
-  // 1. Duration / Target: "Set target to 10 minutes", "Set duration to 5 minutes", "Set target to 15 seconds", "Set target to 5 ticks"
+  // 1. Duration / Target: strictly 45-59 whole minutes ("Set target to 45 minutes")
   const durMatch =
-    lower.match(/(?:set\s+)?(?:target|duration|expiry|time|expiration)\s+(?:to\s+|at\s+)?(\d+)\s*(minutes?|mins?|seconds?|secs?|ticks?|t|s|m)\b/i) ||
-    lower.match(/^(\d+)\s*(minutes?|mins?|seconds?|secs?|ticks?)\s*(?:target|duration|expiry)?$/i);
+    lower.match(/(?:set\s+)?(?:target|duration|expiry|time|expiration)\s+(?:to\s+|at\s+)?(\d+(?:\.\d+)?)\s*(minutes?|mins?|seconds?|secs?|ticks?|hours?|hrs?|days?|t|s|m|h|d)?\b/i) ||
+    lower.match(/^(\d+(?:\.\d+)?)\s*(minutes?|mins?|seconds?|secs?|ticks?|hours?|hrs?|days?)\s*(?:target|duration|expiry)?$/i);
 
   if (durMatch) {
-    const val = parseInt(durMatch[1], 10);
-    const rawUnit = durMatch[2].toLowerCase();
-    let unit: 'ticks' | 'seconds' | 'minutes' = 'minutes';
-    if (rawUnit.startsWith('tick') || rawUnit === 't') {
-      unit = 'ticks';
-    } else if (rawUnit.startsWith('sec') || rawUnit === 's') {
-      unit = 'seconds';
-    } else {
-      unit = 'minutes';
+    const rawNum = Number(durMatch[1]);
+    const rawUnit = (durMatch[2] || '').toLowerCase();
+    const isMinutes = rawUnit === 'm' || rawUnit.startsWith('min');
+    if (!isMinutes) {
+      return {
+        type: 'SET_DURATION',
+        rawText: text,
+        payload: { duration: rawNum, unit: (rawUnit.startsWith('tick') || rawUnit === 't' ? 'ticks' : rawUnit.startsWith('sec') || rawUnit === 's' ? 'seconds' : 'minutes') as any },
+        feedbackMessage: 'Rejected: strict duration policy permits only 45 to 59 whole minutes with unit minutes.',
+      };
+    }
+    if (!Number.isInteger(rawNum) || rawNum < 45 || rawNum > 59) {
+      return {
+        type: 'SET_DURATION',
+        rawText: text,
+        payload: { duration: rawNum, unit: 'minutes' },
+        feedbackMessage: `Duration ${rawNum} minutes rejected. Permitted range is 45 to 59 minutes.`,
+      };
     }
     return {
       type: 'SET_DURATION',
       rawText: text,
-      payload: { duration: val, unit },
-      feedbackMessage: `Execution target calibrated to ${val} ${unit}.`,
+      payload: { duration: rawNum, unit: 'minutes' },
+      feedbackMessage: `Execution duration set to ${rawNum} minutes.`,
     };
   }
 

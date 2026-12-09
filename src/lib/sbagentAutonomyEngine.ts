@@ -5,7 +5,10 @@ import {
   AppliedAutonomySettings,
   DEFAULT_SBAGENT_PRESET,
 } from '../types/autonomy';
-import { acde } from './adaptiveDurationEngine';
+import {
+  acde,
+  STRICT_DEFAULT_DURATION_MINUTES,
+} from './adaptiveDurationEngine';
 import { auditLogger } from './auditLogger';
 
 const PRESET_STORAGE_KEY = 'sbagent_autonomy_preset_v1';
@@ -144,41 +147,55 @@ class SBAgentAutonomyController {
 
     const blockers: string[] = [];
 
-    // 2. Market-aware contract duration calibration via ACDE
+    // 2. Market-aware contract duration calibration via ACDE (strict 45-59m whole minutes)
     const extCtx = ctx as AutonomySessionContext & {
       candles?: any[];
       indicators?: any;
       chartTimeframeSeconds?: number;
       governance?: any;
     };
-    const acdeResult = acde.computeMarketAwareDuration({
-      symbol: ctx.symbol,
-      candles: extCtx.candles || [],
-      indicators: extCtx.indicators || null,
-      regime: {
-        type: (ctx.regime as any) || 'NEUTRAL',
-        confidence: 0.65,
-      },
-      confidence: 0.65,
-      chartTimeframeSeconds: extCtx.chartTimeframeSeconds,
-      strategyId: ctx.strategyRef || 'sbagent.md-v4.1',
-      governance: extCtx.governance,
-      source: 'SUBAGENT_MD',
-    });
+    const strategyId = ctx.strategyRef || 'sbagent.md-v4.1';
+    const support = acde.checkStrictDurationSupport(ctx.symbol, 'CALL', extCtx.governance, strategyId);
+    if (!support.supported) {
+      blockers.push(
+        support.reason || `${ctx.symbol} does not support strict 45–59 minute contracts.`
+      );
+    }
 
-    if (acdeResult.action === 'HOLD' && extCtx.governance?.fallbackBehavior === 'HOLD') {
+    const hasCandles = Array.isArray(extCtx.candles) && extCtx.candles.length >= 5;
+    const acdeResult = hasCandles
+      ? acde.computeMarketAwareDuration({
+          symbol: ctx.symbol,
+          candles: extCtx.candles || [],
+          indicators: extCtx.indicators || null,
+          regime: {
+            type: (ctx.regime as any) || 'NEUTRAL',
+            confidence: 0.65,
+          },
+          confidence: 0.65,
+          chartTimeframeSeconds: extCtx.chartTimeframeSeconds,
+          strategyId,
+          governance: extCtx.governance,
+          source: 'SUBAGENT_MD',
+        })
+      : null;
+
+    if (acdeResult && acdeResult.action === 'HOLD') {
       blockers.push(acdeResult.holdReason || 'ACDE withheld contract duration allocation.');
     }
+
+    const candidateDuration = acdeResult ? acdeResult.duration : STRICT_DEFAULT_DURATION_MINUTES;
+    const candidateUnit = acdeResult ? acdeResult.unit : 'minutes';
 
     const durRes = acde.resolveExecutionDuration({
       source: 'SUBAGENT_MD',
       symbol: ctx.symbol,
       contractType: 'CALL',
-      requestedDuration: acdeResult.duration,
-      requestedUnit: acdeResult.unit,
+      requestedDuration: candidateDuration,
+      requestedUnit: candidateUnit,
       governance: extCtx.governance,
-      recommendation: acdeResult.recommendation,
-      strategyId: ctx.strategyRef || 'sbagent.md-v4.1',
+      recommendation: acdeResult?.recommendation ?? null,
+      strategyId,
     });
 
     const legalDuration = durRes.duration;
@@ -220,13 +237,16 @@ class SBAgentAutonomyController {
 
     // 5. Build full applied settings plan
     const appliedSettings: AppliedAutonomySettings = {
-      strategyName: ctx.strategyRef || 'sbagent.md-v4.1',
+      strategyName: strategyId,
       symbol: ctx.symbol,
       calibratedStake,
       calibratedDuration: legalDuration,
       calibratedDurationUnit: legalUnit,
-      appliedRecommendation: acdeResult.recommendation,
-      acdeSummary: acdeResult.recommendation?.rationale || acdeResult.holdReason,
+      appliedRecommendation: acdeResult?.recommendation ?? null,
+      acdeSummary:
+        acdeResult?.recommendation?.rationale ||
+        acdeResult?.holdReason ||
+        `Strict ${legalDuration}m autonomous duration calibration ready.`,
       regime,
       agentWeights,
       consensusThreshold: ctx.risk.sizingMode === 'CONSERVATIVE_KELLY' ? 0.75 : 0.62,

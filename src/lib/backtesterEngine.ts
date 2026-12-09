@@ -211,7 +211,10 @@ export function runHistoricalBacktest(params: {
         compositeSignal: decision.compositeSignal,
         agent: decision.agent,
         regime: indicators.regime.type,
-        duration: durationBars,
+        duration:
+          Number.isInteger(decision.duration) && decision.duration >= 45 && decision.duration <= 59
+            ? decision.duration
+            : 45,
         durationUnit: 'minutes',
         entryPrice: currentPrice,
         exitPrice,

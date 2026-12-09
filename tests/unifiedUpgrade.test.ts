@@ -63,8 +63,14 @@ function createBrokerStub(overrides?: Partial<ExecutionBrokerAdapter>): {
     getSelectedAccountId: () => 'VRTC9991',
     getBalanceSnapshot: () => createFreshBalanceSnapshot(100),
     areRequiredSubscriptionsActive: () => true,
-    requestProposalQuote: async ({ amount, symbol }) => {
+    requestProposalQuote: async ({ amount, symbol, duration, duration_unit }) => {
       const now = Date.now();
+      const unitMs =
+        duration_unit === 'seconds'
+          ? duration * 1000
+          : duration_unit === 'minutes'
+          ? duration * 60_000
+          : duration * 2000;
       return {
         proposalId: `prop_${now}`,
         askPrice: amount,
@@ -73,7 +79,8 @@ function createBrokerStub(overrides?: Partial<ExecutionBrokerAdapter>): {
         spotTimeMs: now,
         fetchedAt: now,
         expiresAt: now + 15_000,
-        dateExpiryMs: now + 60_000,
+        dateStartMs: now,
+        dateExpiryMs: now + unitMs,
         symbol,
       };
     },
@@ -136,8 +143,8 @@ test('1. Unified Execution Authority & Authoritative Global Stop cancel autonomo
       symbol: 'R_100',
       contractType: 'CALL',
       stake: 2,
-      duration: 5,
-      durationUnit: 'ticks',
+      duration: 45,
+      durationUnit: 'minutes',
       confidence: 0.72,
     });
     assert.equal(res.executed, false);
@@ -151,8 +158,8 @@ test('1. Unified Execution Authority & Authoritative Global Stop cancel autonomo
     symbol: 'R_100',
     contractType: 'CALL',
     stake: 2,
-    duration: 5,
-    durationUnit: 'ticks',
+    duration: 45,
+    durationUnit: 'minutes',
     confidence: 0.72,
   });
   assert.equal(manualRes.executed, true);
@@ -187,6 +194,8 @@ test('1. Unified Execution Authority & Authoritative Global Stop cancel autonomo
         spotTimeMs: now,
         fetchedAt: now,
         expiresAt: now + 15_000,
+        dateStartMs: now,
+        dateExpiryMs: now + 45 * 60_000,
         symbol,
       };
     },
@@ -198,8 +207,8 @@ test('1. Unified Execution Authority & Authoritative Global Stop cancel autonomo
     symbol: 'R_100',
     contractType: 'CALL',
     stake: 2,
-    duration: 5,
-    durationUnit: 'ticks',
+    duration: 45,
+    durationUnit: 'minutes',
     confidence: 0.75,
     autonomyGeneration: started.generation,
   });
@@ -259,8 +268,8 @@ test('2. Purchase timeout enters RECONCILIATION_PENDING, blocks subsequent buys 
     symbol: 'R_100',
     contractType: 'CALL',
     stake: 2,
-    duration: 5,
-    durationUnit: 'ticks',
+    duration: 45,
+    durationUnit: 'minutes',
   });
 
   assert.equal(timeoutRes.executed, false);
@@ -273,8 +282,8 @@ test('2. Purchase timeout enters RECONCILIATION_PENDING, blocks subsequent buys 
     symbol: 'R_100',
     contractType: 'CALL',
     stake: 2,
-    duration: 5,
-    durationUnit: 'ticks',
+    duration: 45,
+    durationUnit: 'minutes',
   });
   assert.equal(blockedRes.executed, false);
   assert.equal(blockedRes.status, 'BLOCKED');
@@ -289,16 +298,16 @@ test('2. Purchase timeout enters RECONCILIATION_PENDING, blocks subsequent buys 
     symbol: 'R_100',
     contractType: 'CALL',
     stake: 2,
-    duration: 5,
-    durationUnit: 'ticks',
+    duration: 45,
+    durationUnit: 'minutes',
   });
   assert.equal(unlockedRes.executed, true);
   assert.equal(unlockedRes.status, 'EXECUTED');
 });
 
-test('3. EarlySellingEngine & ExecutionController.executeSell enforce is_valid_to_sell, duplicate-sell lock, and profit policies', async () => {
+test('3. EarlySellingEngine & ExecutionController.executeSell enforce is_valid_to_sell, duplicate-sell lock, and strict +40% target-only policy', async () => {
   const engine = new EarlySellingEngine();
-  const futureExpiry = Math.floor(Date.now() / 1000) + 120;
+  const futureExpiry = Math.floor(Date.now() / 1000) + 45 * 60;
 
   const baseTrade: TradeRecord = {
     id: 'ct_1001',
@@ -309,35 +318,39 @@ test('3. EarlySellingEngine & ExecutionController.executeSell enforce is_valid_t
     amount: 10,
     decision: 'CALL',
     result: 'PENDING',
-    profit: 6.5,
-    bidPrice: 16.5,
+    profit: 4.0,
+    bidPrice: 14.0,
+    isDerivRealTime: true,
     isValidToSell: false,
     dateExpiry: futureExpiry,
     confidence: 0.72,
     agent: 'TestAgent',
     regime: 'TRENDING_BULL',
-    duration: 120,
+    duration: 45,
+    durationUnit: 'minutes',
     entryPrice: 1000,
   };
 
-  // isValidToSell = false cannot trigger SELL
+  // isValidToSell = false cannot trigger SELL even at +40%
   const invalidSellEval = engine.evaluateContract({
     trade: baseTrade,
     currentSpot: 1010,
   });
   assert.equal(invalidSellEval.evaluation.shouldSellNow, false);
   assert.equal(invalidSellEval.evaluation.decision, 'MONITOR');
+  assert.equal(invalidSellEval.evaluation.policyTriggered, 'TARGET_40_PERCENT_WAITING_VALID_TO_SELL');
 
-  // Profit target hit with isValidToSell = true -> SELL
+  // Strict +40% net profit target hit ($14.00 bid on $10 stake) with isValidToSell = true -> SELL
   const targetEval = engine.evaluateContract({
     trade: { ...baseTrade, isValidToSell: true },
     currentSpot: 1010,
   });
   assert.equal(targetEval.evaluation.shouldSellNow, true);
   assert.equal(targetEval.evaluation.decision, 'SELL');
-  assert.equal(targetEval.evaluation.policyTriggered, 'PROFIT_TARGET');
+  assert.equal(targetEval.evaluation.policyTriggered, 'TARGET_40_PERCENT');
+  assert.equal(targetEval.updatedTrade.targetSellState, 'TARGET_REACHED');
 
-  // Profit protection pullback: peak +50%, current +20% (below 30% floor with 40% drawdown allowance)
+  // Legacy profit-protection pullback (peak +50%, live +20%) MUST HOLD under target-only +40% policy
   const protectionEval = engine.evaluateContract({
     trade: {
       ...baseTrade,
@@ -348,10 +361,11 @@ test('3. EarlySellingEngine & ExecutionController.executeSell enforce is_valid_t
     },
     currentSpot: 1004,
   });
-  assert.equal(protectionEval.evaluation.shouldSellNow, true);
-  assert.equal(protectionEval.evaluation.policyTriggered, 'PROFIT_PROTECTION');
+  assert.equal(protectionEval.evaluation.shouldSellNow, false);
+  assert.equal(protectionEval.evaluation.decision, 'HOLD');
+  assert.equal(protectionEval.evaluation.policyTriggered, null);
 
-  // ExecutionController.executeSell rejects isValidToSell=false & deduplicates in-flight sells
+  // ExecutionController.executeSell rejects isValidToSell=false, rejects legacy policy, & deduplicates in-flight sells
   const storage = new InMemoryStorage();
   const config = new ConfigurationManager(storage);
   const autonomy = new AutonomyManager();
@@ -363,7 +377,7 @@ test('3. EarlySellingEngine & ExecutionController.executeSell enforce is_valid_t
   const brokerHarness = createBrokerStub({
     sellContract: async () => {
       await sellGate;
-      return { sold_for: 16.4, transaction_id: 'tx_early_1' };
+      return { sold_for: 14.0, transaction_id: 'tx_early_1' };
     },
   });
   const controller = new ExecutionController({
@@ -377,20 +391,32 @@ test('3. EarlySellingEngine & ExecutionController.executeSell enforce is_valid_t
   const rejectedNotValid = await controller.executeSell({
     source: 'EARLY_SELLING',
     trade: baseTrade, // isValidToSell is false
+    policyTriggered: 'TARGET_40_PERCENT',
     reason: 'Attempt invalid sell',
   });
   assert.equal(rejectedNotValid.sold, false);
   assert.equal(rejectedNotValid.status, 'REJECTED');
 
+  const rejectedLegacyPolicy = await controller.executeSell({
+    source: 'EARLY_SELLING',
+    trade: { ...baseTrade, isValidToSell: true },
+    policyTriggered: 'TRAILING_STOP',
+    reason: 'Attempt legacy trailing stop',
+  });
+  assert.equal(rejectedLegacyPolicy.sold, false);
+  assert.equal(rejectedLegacyPolicy.status, 'REJECTED');
+
   const firstSellPromise = controller.executeSell({
     source: 'EARLY_SELLING',
     trade: { ...baseTrade, isValidToSell: true },
-    reason: 'Profit target captured',
-    policyTriggered: 'PROFIT_TARGET',
+    minPrice: 14.0,
+    reason: '+40% Profit target captured',
+    policyTriggered: 'TARGET_40_PERCENT',
   });
   const duplicateSellRes = await controller.executeSell({
     source: 'EARLY_SELLING',
     trade: { ...baseTrade, isValidToSell: true },
+    policyTriggered: 'TARGET_40_PERCENT',
     reason: 'Duplicate click',
   });
   assert.equal(duplicateSellRes.sold, false);
@@ -400,7 +426,9 @@ test('3. EarlySellingEngine & ExecutionController.executeSell enforce is_valid_t
   const firstSellRes = await firstSellPromise;
   assert.equal(firstSellRes.sold, true);
   assert.equal(firstSellRes.status, 'SOLD');
-  assert.equal(firstSellRes.profit, 6.4);
+  assert.equal(firstSellRes.requestedSellPrice, 14.0);
+  assert.equal(firstSellRes.profit, 4.0);
+  assert.equal(firstSellRes.sellReason, 'TARGET_40_PERCENT');
   assert.equal(controller.isSellPending('ct_1001'), false);
 });
 
