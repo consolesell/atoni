@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import {
   BotState,
+  Candle,
   TechnicalIndicators,
   MarketRegime,
   CoreRiskMetrics,
@@ -117,6 +118,8 @@ interface SettingsDrawerProps {
   initialCategory?: SettingsCategory;
   trailingStopConfig?: TrailingStopConfig;
   onTrailingStopConfigChange?: (config: TrailingStopConfig) => void;
+  candles?: Candle[];
+  firebaseUid?: string | null;
 }
 
 function resolveCategoryAndTab(cat: SettingsCategory): {
@@ -206,9 +209,9 @@ const SETTING_SHORTCUTS: SettingShortcut[] = [
   },
   {
     id: 'trailing-profit-lock',
-    label: 'Target-Only +40% Auto-Sell Policy',
-    description: 'Strict +40% net profit take-profit & disabled legacy stops',
-    keywords: 'trailing stop profit lock exit 40 target auto sell',
+    label: 'Take-Profit & Profit Trailing Policy',
+    description: 'Configure take-profit %, trailing activation, distance & min locked floor',
+    keywords: 'trailing profit lock exit take profit target auto sell',
     category: 'risk',
     subTab: 'trailing',
   },
@@ -316,12 +319,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   initialCategory = 'overview',
   trailingStopConfig: _trailingStopConfig,
   onTrailingStopConfigChange: _onTrailingStopConfigChange,
+  candles,
+  firebaseUid,
 }) => {
   const {
     settings,
     updateGeneral,
     updateRisk,
     updateTrailingStop: _updateTrailingStop,
+    updateEarlyExit,
     updateIndicators,
     updateAI,
     updateAudio,
@@ -1169,7 +1175,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   }`}
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Exit Policy (+40%)</span>
+                  <span>Take-Profit &amp; Trailing</span>
                 </button>
               </div>
 
@@ -1252,47 +1258,186 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     </div>
                   </div>
                 </div>
-              ) : (
-                <div className="space-y-4">
-                  <div className="surface-muted p-4 rounded-xl border border-emerald-500/40 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
-                        <div>
-                          <span className="font-bold text-theme-primary block">
-                            Target-Only +40% Auto-Sell Policy
+              ) : (() => {
+                const exitCfg = settings.earlyExit;
+                const tpPct = exitCfg?.takeProfitPercent ?? 40;
+                const minTp = exitCfg?.minTakeProfitPercent ?? 5;
+                const maxTp = exitCfg?.maxTakeProfitPercent ?? 500;
+                const trailingEnabled = exitCfg?.profitTrailingEnabled !== false;
+                const activationPct = exitCfg?.trailingActivationPercent ?? 15;
+                const distancePct = exitCfg?.trailingDistancePercent ?? 10;
+                const minLockPct = exitCfg?.minimumLockedProfitPercent ?? 5;
+
+                return (
+                  <div className="space-y-4">
+                    <div className="surface-muted p-4 rounded-xl border border-emerald-500/40 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <div>
+                            <span className="font-bold text-theme-primary block">
+                              Take-Profit Target (+{tpPct}%)
+                            </span>
+                            <span className="text-[11px] text-theme-muted">
+                              Automatic resale target relative to original stake for new contracts
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateEarlyExit({
+                              takeProfitPercent: 40,
+                              profitTargetPercent: 40,
+                              profitTrailingEnabled: true,
+                              trailingActivationPercent: 15,
+                              trailingDistancePercent: 10,
+                              minimumLockedProfitPercent: 5,
+                            });
+                            sound.play('toggle');
+                          }}
+                          className="px-2.5 py-1 rounded-lg surface-card border border-theme font-mono text-[10px] font-bold text-theme-secondary hover:text-theme-primary cursor-pointer shrink-0"
+                        >
+                          Reset Defaults
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-5 gap-1.5 font-mono text-xs">
+                        {[20, 30, 40, 50, 60].map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => {
+                              updateEarlyExit({ takeProfitPercent: pct, profitTargetPercent: pct });
+                              sound.play('click');
+                            }}
+                            className={`min-h-[38px] rounded-lg border font-bold cursor-pointer tabular-nums ${
+                              Math.abs(tpPct - pct) < 0.01
+                                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                : 'surface-card text-theme-secondary border-theme hover:text-theme-primary'
+                            }`}
+                          >
+                            +{pct}%
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 pt-1">
+                        <span className="text-theme-muted font-mono text-[11px]">
+                          Custom Target ({minTp}%–{maxTp}%):
+                        </span>
+                        <input
+                          type="number"
+                          min={minTp}
+                          max={maxTp}
+                          step="1"
+                          value={tpPct}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (Number.isFinite(val) && val >= minTp && val <= maxTp) {
+                              updateEarlyExit({ takeProfitPercent: val, profitTargetPercent: val });
+                            }
+                          }}
+                          className="w-24 min-h-[36px] surface-card border border-theme rounded-lg px-2.5 py-1 text-emerald-400 font-mono font-bold tabular-nums text-right"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5 pt-2 border-t border-theme text-xs font-mono tabular-nums">
+                        <div className="flex items-center justify-between">
+                          <span className="text-theme-muted">Target Profit Formula</span>
+                          <span className="text-emerald-400 font-bold">
+                            originalStake × {(tpPct / 100).toFixed(2)}
                           </span>
-                          <span className="text-[11px] text-theme-muted">
-                            Automatic resale triggers exclusively at +40% net profit relative to stake
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-theme-muted">Minimum Sale Quote</span>
+                          <span className="text-cyan-400 font-bold">
+                            {(1 + tpPct / 100).toFixed(2)} × originalStake
                           </span>
                         </div>
                       </div>
-                      <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono text-[10px] font-bold shrink-0">
-                        LOCKED
-                      </span>
                     </div>
 
-                    <div className="space-y-2 pt-2 border-t border-theme text-xs font-mono tabular-nums">
-                      <div className="flex items-center justify-between">
-                        <span className="text-theme-muted">Target Profit Formula</span>
-                        <span className="text-emerald-400 font-bold">originalStake × 0.40</span>
+                    {/* Profit Trailing Configuration (ON by default) */}
+                    <div className="surface-muted p-4 rounded-xl border border-cyan-500/35 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-bold text-theme-primary block">
+                            Profit Trailing Protection
+                          </span>
+                          <span className="text-[11px] text-theme-muted">
+                            Locks positive gains once armed; never triggers on losing contracts
+                          </span>
+                        </div>
+                        {renderToggle(
+                          trailingEnabled,
+                          () => {
+                            updateEarlyExit({ profitTrailingEnabled: !trailingEnabled });
+                            sound.play('toggle');
+                          },
+                          'Toggle profit trailing protection',
+                          'bg-emerald-500'
+                        )}
                       </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-theme-muted">Minimum Sale Quote</span>
-                        <span className="text-cyan-400 font-bold">1.40 × originalStake</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-theme-muted">Trailing / Profit-Lock / Decay</span>
-                        <span className="text-theme-muted font-bold">DISABLED</span>
-                      </div>
-                    </div>
 
-                    <p className="text-[11px] text-theme-muted leading-relaxed">
-                      Resale requires live Deriv pricing and active broker sellability (is_valid_to_sell). Manual resale remains independently available on open contracts.
-                    </p>
+                      <div className="grid grid-cols-3 gap-2 pt-2 border-t border-theme font-mono text-[11px]">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-theme-muted">Activation (%)</span>
+                          <input
+                            type="number"
+                            min={2}
+                            max={Math.max(2, tpPct - 1)}
+                            value={activationPct}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (Number.isFinite(val) && val >= 2 && val < tpPct) {
+                                updateEarlyExit({ trailingActivationPercent: val });
+                              }
+                            }}
+                            className="min-h-[38px] surface-card border border-theme rounded-lg px-2 py-1 text-cyan-400 font-bold tabular-nums"
+                          />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <span className="text-theme-muted">Trail Drop (%)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={distancePct}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (Number.isFinite(val) && val >= 1 && val <= 100) {
+                                updateEarlyExit({ trailingDistancePercent: val });
+                              }
+                            }}
+                            className="min-h-[38px] surface-card border border-theme rounded-lg px-2 py-1 text-cyan-400 font-bold tabular-nums"
+                          />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <span className="text-theme-muted">Min Lock (%)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={Math.max(1, activationPct - 1)}
+                            value={minLockPct}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (Number.isFinite(val) && val >= 1 && val < activationPct) {
+                                updateEarlyExit({ minimumLockedProfitPercent: val });
+                              }
+                            }}
+                            className="min-h-[38px] surface-card border border-theme rounded-lg px-2 py-1 text-emerald-400 font-bold tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] text-theme-muted leading-relaxed">
+                        Monitors live Deriv quotes only. Legacy spot stop-losses and loss-cutting auto-exits remain permanently disabled.
+                      </p>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           )}
 
@@ -1332,6 +1477,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   isAutonomousRunning={isAutonomousRunning}
                   onToggleAutonomous={onToggleAutonomous}
                   onOpenFullModal={onOpenSubAgentModal}
+                  candles={candles}
+                  baselineTrades={closedTrades}
+                  firebaseUid={firebaseUid}
                 />
               )}
 

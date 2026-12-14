@@ -25,8 +25,12 @@ import {
 } from './adaptiveDurationEngine';
 import {
   calculateMinimumSaleValue,
+  calculateNetProfitPercent,
   calculateTargetProfitAmount,
-  TARGET_PROFIT_RATE,
+  calculateTrailingFloorPercent,
+  calculateTrailingFloorValue,
+  earlySellingEngine,
+  sanitizeTakeProfitPercent,
 } from './earlySellingEngine';
 import { sanitizeForPersistence } from './securitySanitizer';
 import { balanceManager as defaultBalanceManager } from './balanceManager';
@@ -125,7 +129,7 @@ export interface SellExecutionResult {
   profit?: number;
   requestedSellPrice?: number;
   targetTriggeredAt?: number;
-  sellReason?: 'TARGET_40_PERCENT' | 'MANUAL';
+  sellReason?: 'TAKE_PROFIT_TARGET' | 'TRAILING_PROFIT' | 'TARGET_40_PERCENT' | 'MANUAL';
   transactionId?: string | number;
   actualSaleTime?: number;
   actualHoldingMs?: number;
@@ -675,8 +679,18 @@ export class ExecutionController {
       const resolvedAccountId = selectedAccountId || authSession.accountId || authSession.loginid || undefined;
 
       const stakePaid = buyResult.buy_price ?? maxPurchasePrice;
-      const targetProfitAmount = calculateTargetProfitAmount(stakePaid);
-      const minimumSaleValue = calculateMinimumSaleValue(stakePaid);
+      const exitPolicy = earlySellingEngine.resolvePolicy(cfg.earlyExit, request.strategyVersion || cfg.activeStrategyVersion);
+      const snapshottedTakeProfitPercent = sanitizeTakeProfitPercent(
+        request.takeProfitPercent ?? exitPolicy.takeProfitPercent,
+        exitPolicy.minTakeProfitPercent,
+        exitPolicy.maxTakeProfitPercent
+      );
+      const snapshottedTrailingEnabled =
+        typeof request.profitTrailingEnabled === 'boolean'
+          ? request.profitTrailingEnabled
+          : exitPolicy.profitTrailingEnabled;
+      const targetProfitAmount = calculateTargetProfitAmount(stakePaid, snapshottedTakeProfitPercent);
+      const minimumSaleValue = calculateMinimumSaleValue(stakePaid, snapshottedTakeProfitPercent);
 
       const tradeRecord: TradeRecord = {
         id: canonicalContractId,
@@ -711,9 +725,15 @@ export class ExecutionController {
         durationRecommendation:
           durationResolution.validatedRecommendation ?? request.durationRecommendation ?? null,
         earlyExited: false,
+        takeProfitPercent: snapshottedTakeProfitPercent,
         targetProfitAmount,
         minimumSaleValue,
         targetSellState: 'MONITORING',
+        profitTrailingEnabled: snapshottedTrailingEnabled,
+        trailingActivated: false,
+        peakProfit: 0,
+        peakProfitPercent: 0,
+        trailingPolicyVersion: exitPolicy.trailingPolicyVersion,
         isSniperTrade: request.isSniperTrade,
         confluenceScore: request.confluenceScore,
         entryPrice: quote.spot ?? 0,
@@ -731,7 +751,7 @@ export class ExecutionController {
         lastUpdatedAt: Date.now(),
         trailingStopEnabled: false,
         profitLockEnabled: false,
-        takeProfitEnabled: true,
+        takeProfitEnabled: exitPolicy.profitTargetEnabled,
         takeProfitAmount: targetProfitAmount,
         targetPrice: request.targetPrice,
         stopPrice: request.stopPrice,
@@ -881,17 +901,22 @@ export class ExecutionController {
       };
     }
 
+    const cfg = this.configManager.getSnapshot();
+    const policy = earlySellingEngine.resolvePolicy(cfg.earlyExit, trade.strategyVersion);
     let effectiveMinPrice = request.minPrice ?? 0;
     let targetTriggeredAt = trade.targetTriggeredAt;
-    const sellReason: 'TARGET_40_PERCENT' | 'MANUAL' =
-      request.source === 'MANUAL' ? 'MANUAL' : 'TARGET_40_PERCENT';
+    let sellReason: 'TAKE_PROFIT_TARGET' | 'TRAILING_PROFIT' | 'TARGET_40_PERCENT' | 'MANUAL' = 'MANUAL';
 
     if (request.source !== 'MANUAL') {
-      if (request.policyTriggered !== 'TARGET_40_PERCENT') {
+      const triggered = request.policyTriggered;
+      const isTakeProfit = triggered === 'TAKE_PROFIT_TARGET' || triggered === 'TARGET_40_PERCENT';
+      const isTrailing = triggered === 'TRAILING_PROFIT';
+
+      if (!isTakeProfit && !isTrailing) {
         return {
           sold: false,
           contractId,
-          reason: `Autonomous exit policy "${request.policyTriggered || 'UNKNOWN'}" is disabled. Only strict +40% TARGET_40_PERCENT auto-selling is permitted.`,
+          reason: `Autonomous exit policy "${triggered || 'UNKNOWN'}" is rejected. Only TAKE_PROFIT_TARGET or TRAILING_PROFIT auto-selling is permitted.`,
           status: 'REJECTED',
         };
       }
@@ -900,7 +925,7 @@ export class ExecutionController {
         return {
           sold: false,
           contractId,
-          reason: `Contract #${contractId} lacks a live Deriv bid_price quote; +40% auto-sell blocked.`,
+          reason: `Contract #${contractId} lacks a live Deriv bid_price quote; automated sell blocked.`,
           status: 'REJECTED',
         };
       }
@@ -910,29 +935,99 @@ export class ExecutionController {
         return {
           sold: false,
           contractId,
-          reason: `Contract #${contractId} has invalid original stake; +40% auto-sell blocked.`,
+          reason: `Contract #${contractId} has invalid original stake; automated sell blocked.`,
           status: 'REJECTED',
         };
       }
 
-      const targetProfitCents = Math.round(stakeCents * TARGET_PROFIT_RATE);
-      const minSaleCents = stakeCents + targetProfitCents;
       const bidCents = Math.round(trade.bidPrice * 100);
       const liveNetCents = bidCents - stakeCents;
-
-      if (liveNetCents < targetProfitCents || bidCents < minSaleCents) {
-        const minSaleUsd = (minSaleCents / 100).toFixed(2);
+      if (liveNetCents <= 0) {
         return {
           sold: false,
           contractId,
-          reason: `Live bid $${trade.bidPrice.toFixed(2)} below strict +40% minimum sale value ($${minSaleUsd}).`,
+          reason: `Contract #${contractId} is not in positive net profit ($${(liveNetCents / 100).toFixed(2)}); automated sell blocked to prevent loss exit.`,
           status: 'REJECTED',
         };
       }
 
-      const strictMinimumSale = calculateMinimumSaleValue(trade.amount);
-      effectiveMinPrice = Math.max(strictMinimumSale, Number(request.minPrice || 0));
-      targetTriggeredAt = targetTriggeredAt ?? now;
+      if (isTakeProfit) {
+        const contractTpPct = sanitizeTakeProfitPercent(
+          trade.takeProfitPercent ?? policy.takeProfitPercent,
+          policy.minTakeProfitPercent,
+          policy.maxTakeProfitPercent
+        );
+        const targetProfitCents = Math.round(stakeCents * (contractTpPct / 100));
+        const minSaleCents = stakeCents + targetProfitCents;
+        if (liveNetCents < targetProfitCents || bidCents < minSaleCents) {
+          const minSaleUsd = (minSaleCents / 100).toFixed(2);
+          return {
+            sold: false,
+            contractId,
+            reason: `Live bid $${trade.bidPrice.toFixed(2)} below +${contractTpPct}% minimum sale value ($${minSaleUsd}).`,
+            status: 'REJECTED',
+          };
+        }
+
+        const strictMinimumSale = calculateMinimumSaleValue(trade.amount, contractTpPct);
+        effectiveMinPrice = Math.max(strictMinimumSale, Number(request.minPrice || 0));
+        targetTriggeredAt = targetTriggeredAt ?? now;
+        sellReason = triggered === 'TARGET_40_PERCENT' && contractTpPct === 40
+          ? 'TAKE_PROFIT_TARGET'
+          : 'TAKE_PROFIT_TARGET';
+      } else if (isTrailing) {
+        const trailingAllowed = Boolean(
+          policy.profitTrailingEnabled !== false && trade.profitTrailingEnabled !== false
+        );
+        if (!trailingAllowed) {
+          return {
+            sold: false,
+            contractId,
+            reason: `Profit trailing is disabled for contract #${contractId}; trailing sell blocked.`,
+            status: 'REJECTED',
+          };
+        }
+        if (!trade.trailingActivated) {
+          return {
+            sold: false,
+            contractId,
+            reason: `Profit trailing has not armed yet on contract #${contractId}; trailing sell blocked.`,
+            status: 'REJECTED',
+          };
+        }
+
+        const returnPercent = calculateNetProfitPercent(trade.amount, trade.bidPrice);
+        const peakPct = Math.max(
+          trade.peakProfitPercent ?? 0,
+          trade.amount > 0 && trade.peakProfit ? (trade.peakProfit / trade.amount) * 100 : 0
+        );
+        const floorPct = calculateTrailingFloorPercent(
+          peakPct,
+          policy.trailingDistancePercent,
+          policy.minimumLockedProfitPercent
+        );
+        if (floorPct <= 0 || returnPercent > floorPct) {
+          return {
+            sold: false,
+            contractId,
+            reason: `Live profit +${returnPercent.toFixed(1)}% is still above trailing floor +${floorPct.toFixed(1)}%; holding contract.`,
+            status: 'REJECTED',
+          };
+        }
+
+        const floorUsd = calculateTrailingFloorValue(trade.amount, floorPct);
+        const minPositiveSale = Number(((stakeCents + 1) / 100).toFixed(2));
+        // Protect against slippage below original stake while allowing broker fill if bid gapped past floor but remains profitable
+        effectiveMinPrice = Math.max(
+          minPositiveSale,
+          Math.min(floorUsd, Number((trade.bidPrice - 0.01).toFixed(2)))
+        );
+        if (trade.bidPrice >= floorUsd) {
+          effectiveMinPrice = Math.max(effectiveMinPrice, floorUsd);
+        }
+        targetTriggeredAt = targetTriggeredAt ?? now;
+        sellReason = 'TRAILING_PROFIT';
+      }
     }
 
     const lockKey = String(contractId);

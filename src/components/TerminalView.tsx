@@ -84,6 +84,7 @@ export interface TerminalViewProps {
   openTrades: TradeRecord[];
   closedTrades: TradeRecord[];
   onEarlyExit: (tradeId: string) => void;
+  onUpdateOpenContractTakeProfit?: (tradeId: string, takeProfitPercent: number) => void;
   onOpenCritiqueModal: (trade: TradeRecord) => void;
 
   // Risk & Sizing
@@ -149,6 +150,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   openTrades,
   closedTrades,
   onEarlyExit,
+  onUpdateOpenContractTakeProfit,
   onOpenCritiqueModal,
 
   sizingMode,
@@ -419,6 +421,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                     closedTrades={closedTrades}
                     currentPrice={currentPrice}
                     onEarlyExit={onEarlyExit}
+                    onUpdateOpenContractTakeProfit={onUpdateOpenContractTakeProfit}
                     onOpenCritiqueModal={onOpenCritiqueModal}
                     decimals={decimals}
                     currency={currency}

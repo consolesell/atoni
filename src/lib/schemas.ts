@@ -116,7 +116,19 @@ export const TradeRecordSchema = z.object({
   targetProfitAmount: z.number().optional(),
   minimumSaleValue: z.number().optional(),
   targetTriggeredAt: z.number().optional(),
-  sellReason: z.enum(['TARGET_40_PERCENT', 'MANUAL', 'BROKER_EXPIRY']).optional(),
+  takeProfitPercent: z.number().optional(),
+  profitTrailingEnabled: z.boolean().optional(),
+  trailingActivated: z.boolean().optional(),
+  peakProfit: z.number().optional(),
+  peakProfitPercent: z.number().optional(),
+  currentTrailingFloor: z.number().optional(),
+  currentTrailingFloorPercent: z.number().optional(),
+  trailingActivatedAt: z.number().optional(),
+  trailingTriggeredAt: z.number().optional(),
+  trailingPolicyVersion: z.string().optional(),
+  sellReason: z
+    .enum(['TAKE_PROFIT_TARGET', 'TRAILING_PROFIT', 'TARGET_40_PERCENT', 'MANUAL', 'BROKER_EXPIRY'])
+    .optional(),
   targetSellState: z
     .enum(['MONITORING', 'TARGET_REACHED', 'SELL_SUBMITTED', 'BROKER_CONFIRMED_SOLD'])
     .optional(),

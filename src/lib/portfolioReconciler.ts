@@ -343,8 +343,21 @@ export class PortfolioReconciler {
         entryPrice: existing?.entryPrice ?? 0,
         dateStart: c.date_start ?? existing?.dateStart,
         dateExpiry: c.expiry_time ?? existing?.dateExpiry,
-        targetProfitAmount: existing?.targetProfitAmount ?? calculateTargetProfitAmount(stakeAmt),
-        minimumSaleValue: existing?.minimumSaleValue ?? calculateMinimumSaleValue(stakeAmt),
+        targetProfitAmount:
+          existing?.targetProfitAmount ??
+          calculateTargetProfitAmount(stakeAmt, existing?.takeProfitPercent),
+        minimumSaleValue:
+          existing?.minimumSaleValue ??
+          calculateMinimumSaleValue(stakeAmt, existing?.takeProfitPercent),
+        takeProfitPercent: existing?.takeProfitPercent,
+        profitTrailingEnabled: existing?.profitTrailingEnabled,
+        trailingActivated: existing?.trailingActivated,
+        peakProfit: existing?.peakProfit,
+        peakProfitPercent: existing?.peakProfitPercent,
+        currentTrailingFloor: existing?.currentTrailingFloor,
+        currentTrailingFloorPercent: existing?.currentTrailingFloorPercent,
+        trailingActivatedAt: existing?.trailingActivatedAt,
+        trailingPolicyVersion: existing?.trailingPolicyVersion,
         targetSellState: existing?.targetSellState ?? 'MONITORING',
         isDerivRealTime: true,
         status: 'open',
@@ -468,12 +481,18 @@ export class PortfolioReconciler {
         accountId: params.accountId ?? undefined,
       };
 
-      const targetAmount = baseRecord.targetProfitAmount ?? calculateTargetProfitAmount(stake);
-      const minSaleVal = baseRecord.minimumSaleValue ?? calculateMinimumSaleValue(stake);
+      const targetAmount =
+        baseRecord.targetProfitAmount ??
+        calculateTargetProfitAmount(stake, baseRecord.takeProfitPercent);
+      const minSaleVal =
+        baseRecord.minimumSaleValue ??
+        calculateMinimumSaleValue(stake, baseRecord.takeProfitPercent);
       const inferredEarlyReason =
         baseRecord.sellReason ??
         (sellPrice >= minSaleVal - 0.001 && Math.round(profit * 100) >= Math.round(targetAmount * 100)
-          ? 'TARGET_40_PERCENT'
+          ? 'TAKE_PROFIT_TARGET'
+          : baseRecord.trailingActivated && profit > 0
+          ? 'TRAILING_PROFIT'
           : 'MANUAL');
 
       const settledTrade = mergeTradeRecords(baseRecord, {
@@ -490,8 +509,10 @@ export class PortfolioReconciler {
         targetSellState: isEarlySold ? 'BROKER_CONFIRMED_SOLD' : baseRecord.targetSellState,
         exitReason: isEarlySold
           ? baseRecord.exitReason ||
-            (inferredEarlyReason === 'TARGET_40_PERCENT'
-              ? '+40% Target Auto-Sold (Broker Statement Sync)'
+            (inferredEarlyReason === 'TAKE_PROFIT_TARGET' || inferredEarlyReason === 'TARGET_40_PERCENT'
+              ? `+${baseRecord.takeProfitPercent ?? 40}% Target Auto-Sold (Broker Statement Sync)`
+              : inferredEarlyReason === 'TRAILING_PROFIT'
+              ? 'Trailing Profit Auto-Sold (Broker Statement Sync)'
               : 'Manual Early Exit (Broker Statement Sync)')
           : profit > 0
           ? 'Broker Statement Win (Expiry)'

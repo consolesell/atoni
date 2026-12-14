@@ -28,6 +28,7 @@ import {
   calculateMinimumSaleValue,
   calculateTargetProfitAmount,
   earlySellingEngine,
+  sanitizeTakeProfitPercent,
 } from './lib/earlySellingEngine';
 import { intelligenceManager } from './lib/intelligenceManager';
 import { symbolIntelligenceEngine, SymbolFeedInput } from './lib/symbolIntelligenceEngine';
@@ -160,7 +161,7 @@ import { Bell, CheckCircle2, X } from 'lucide-react';
 export default function App() {
   // Authentication & Persistent Profile
   const { user, userProfile, updateBalances, updateAccountMode, signInWithDerivOAuth, googleAccessToken } = useAuth();
-  const { settings, updateTrailingStop } = useTerminalSettings();
+  const { settings, updateTrailingStop, updateEarlyExit } = useTerminalSettings();
 
   // Navigation & Views
   const [activeTab, setActiveTab] = useState<'terminal' | 'analytics' | 'copilot' | 'markets' | 'blackbox'>('terminal');
@@ -485,21 +486,21 @@ export default function App() {
     distanceType: settings.trailingStop.distanceType,
     distanceValue: settings.trailingStop.distanceValue,
     profitLockEnabled: false,
-    profitLockThresholdPercent: 40,
+    profitLockThresholdPercent: settings.earlyExit?.takeProfitPercent ?? 40,
     profitLockSecuredPercent: 0,
   }));
 
-  // Keep trailingStopConfig locked disabled under strict target-only +40% exit policy
+  // Keep legacy spot-TSL disabled (never sells losing trades) while syncing active TP threshold
   useEffect(() => {
     setTrailingStopConfig({
       enabled: false,
       distanceType: settings.trailingStop.distanceType,
       distanceValue: settings.trailingStop.distanceValue,
       profitLockEnabled: false,
-      profitLockThresholdPercent: 40,
+      profitLockThresholdPercent: settings.earlyExit?.takeProfitPercent ?? 40,
       profitLockSecuredPercent: 0,
     });
-  }, [settings.trailingStop.distanceType, settings.trailingStop.distanceValue]);
+  }, [settings.trailingStop.distanceType, settings.trailingStop.distanceValue, settings.earlyExit?.takeProfitPercent]);
 
   // Synchronize bot risk & AI parameters whenever settings update
   useEffect(() => {
@@ -1172,15 +1173,23 @@ export default function App() {
       (activeTrade.requestedDurationUnit ?? activeTrade.durationUnit ?? 'minutes') as TradeDurationUnit
     );
 
-    const targetAmt = activeTrade.targetProfitAmount ?? calculateTargetProfitAmount(activeTrade.amount);
-    const minSaleVal = activeTrade.minimumSaleValue ?? calculateMinimumSaleValue(activeTrade.amount);
+    const contractTpPct = activeTrade.takeProfitPercent ?? 40;
+    const targetAmt =
+      activeTrade.targetProfitAmount ??
+      calculateTargetProfitAmount(activeTrade.amount, contractTpPct);
+    const minSaleVal =
+      activeTrade.minimumSaleValue ??
+      calculateMinimumSaleValue(activeTrade.amount, contractTpPct);
     const resolvedSellReason =
       activeTrade.sellReason ??
       (isSoldEarly
-        ? (activeTrade.earlyExitPolicyTriggered === 'TARGET_40_PERCENT' ||
-          (typeof poc.sell_price === 'number' && poc.sell_price >= minSaleVal - 0.001) ||
-          (typeof activeTrade.requestedSellPrice === 'number' && activeTrade.requestedSellPrice >= minSaleVal - 0.001)
-            ? 'TARGET_40_PERCENT'
+        ? (activeTrade.earlyExitPolicyTriggered === 'TRAILING_PROFIT'
+            ? 'TRAILING_PROFIT'
+            : activeTrade.earlyExitPolicyTriggered === 'TAKE_PROFIT_TARGET' ||
+              activeTrade.earlyExitPolicyTriggered === 'TARGET_40_PERCENT' ||
+              (typeof poc.sell_price === 'number' && poc.sell_price >= minSaleVal - 0.001) ||
+              (typeof activeTrade.requestedSellPrice === 'number' && activeTrade.requestedSellPrice >= minSaleVal - 0.001)
+            ? 'TAKE_PROFIT_TARGET'
             : 'MANUAL')
         : 'BROKER_EXPIRY');
 
@@ -1197,6 +1206,7 @@ export default function App() {
       exitSpot: exitPrice,
       sellPrice: typeof poc.sell_price === 'number' ? poc.sell_price : activeTrade.sellPrice,
       soldFor: typeof poc.sell_price === 'number' ? poc.sell_price : activeTrade.soldFor,
+      takeProfitPercent: contractTpPct,
       targetProfitAmount: targetAmt,
       minimumSaleValue: minSaleVal,
       targetTriggeredAt: activeTrade.targetTriggeredAt,
@@ -1206,8 +1216,10 @@ export default function App() {
       exitReason:
         poc.exit_reason ||
         (isSoldEarly
-          ? resolvedSellReason === 'TARGET_40_PERCENT'
-            ? `+40% Target Auto-Sold (Net +$${profit.toFixed(2)})`
+          ? resolvedSellReason === 'TRAILING_PROFIT'
+            ? `Trailing Profit Auto-Sold (Net +$${profit.toFixed(2)})`
+            : resolvedSellReason === 'TAKE_PROFIT_TARGET' || resolvedSellReason === 'TARGET_40_PERCENT'
+            ? `+${contractTpPct}% Target Auto-Sold (Net +$${profit.toFixed(2)})`
             : 'Manual Early Exit (Broker Confirmed)'
           : won
           ? 'Deriv Expiry Win'
@@ -1580,10 +1592,16 @@ export default function App() {
               barrier: poc.barrier ?? trade.barrier,
               targetProfitAmount:
                 trade.targetProfitAmount ??
-                calculateTargetProfitAmount(typeof poc.buy_price === 'number' ? poc.buy_price : trade.amount),
+                calculateTargetProfitAmount(
+                  typeof poc.buy_price === 'number' ? poc.buy_price : trade.amount,
+                  trade.takeProfitPercent
+                ),
               minimumSaleValue:
                 trade.minimumSaleValue ??
-                calculateMinimumSaleValue(typeof poc.buy_price === 'number' ? poc.buy_price : trade.amount),
+                calculateMinimumSaleValue(
+                  typeof poc.buy_price === 'number' ? poc.buy_price : trade.amount,
+                  trade.takeProfitPercent
+                ),
               isDerivRealTime: true,
               isValidToSell:
                 poc.is_sold !== 1 && (poc.is_valid_to_sell === 1 || poc.is_valid_to_sell === true),
@@ -1615,8 +1633,10 @@ export default function App() {
                 bidPrice: typeof poc.bid_price === 'number' ? poc.bid_price : trade.bidPrice,
                 currentSpot: typeof poc.current_spot === 'number' ? poc.current_spot : trade.currentSpot,
                 barrier: poc.barrier ?? trade.barrier,
-                targetProfitAmount: trade.targetProfitAmount ?? calculateTargetProfitAmount(nextAmt),
-                minimumSaleValue: trade.minimumSaleValue ?? calculateMinimumSaleValue(nextAmt),
+                targetProfitAmount:
+                  trade.targetProfitAmount ?? calculateTargetProfitAmount(nextAmt, trade.takeProfitPercent),
+                minimumSaleValue:
+                  trade.minimumSaleValue ?? calculateMinimumSaleValue(nextAmt, trade.takeProfitPercent),
                 isDerivRealTime: true,
                 isValidToSell:
                   poc.is_sold !== 1 && (poc.is_valid_to_sell === 1 || poc.is_valid_to_sell === true),
@@ -2711,6 +2731,8 @@ export default function App() {
           regime: regime.type,
           isSniperTrade: sniperData?.isSniperTrade,
           confluenceScore: sniperData?.confluenceScore,
+          takeProfitPercent: settings.earlyExit?.takeProfitPercent ?? 40,
+          profitTrailingEnabled: settings.earlyExit?.profitTrailingEnabled !== false,
           trailingStopEnabled: false,
           strategyVersion: strategyState.activeVersion,
           autonomyGeneration: source === 'MANUAL' ? undefined : autonomyManager.getGeneration(),
@@ -3345,7 +3367,38 @@ export default function App() {
     }
   }, [addLog]);
 
-  // 4b. Target-Only +40% Net Profit Auto-Selling Monitoring Loop (always active for open contracts)
+  // Explicit open-contract take-profit adjustment handler (only runs when operator confirms on a specific contract)
+  const handleUpdateOpenContractTakeProfit = useCallback(
+    (tradeId: string, nextPercent: number) => {
+      const policy = earlySellingEngine.resolvePolicy(settings.earlyExit, strategyState.activeVersion);
+      const boundedPct = sanitizeTakeProfitPercent(
+        nextPercent,
+        policy.minTakeProfitPercent,
+        policy.maxTakeProfitPercent
+      );
+      const updateList = (list: TradeRecord[]) =>
+        list.map((t) => {
+          const key = getCanonicalTradeKey(t) || t.id;
+          if (key !== tradeId && t.id !== tradeId) return t;
+          const targetAmt = calculateTargetProfitAmount(t.amount, boundedPct);
+          const minSale = calculateMinimumSaleValue(t.amount, boundedPct);
+          return {
+            ...t,
+            takeProfitPercent: boundedPct,
+            takeProfitAmount: targetAmt,
+            targetProfitAmount: targetAmt,
+            minimumSaleValue: minSale,
+            lastUpdatedAt: Date.now(),
+          };
+        });
+      openTradesRef.current = updateList(openTradesRef.current);
+      setOpenTrades(updateList);
+      addLog(`Updated take-profit target on open contract ${tradeId} to +${boundedPct}%.`, 'info');
+    },
+    [settings.earlyExit, strategyState.activeVersion, addLog]
+  );
+
+  // 4b. Adaptive Take-Profit & Profit-Trailing Auto-Selling Monitoring Loop
   useEffect(() => {
     if (openTrades.length === 0) return;
 
@@ -3353,7 +3406,7 @@ export default function App() {
     const sellTriggers: {
       trade: TradeRecord;
       reason: string;
-      policyTriggered: string;
+      policyTriggered: 'TAKE_PROFIT_TARGET' | 'TRAILING_PROFIT';
       minSalePrice: number;
     }[] = [];
 
@@ -3373,13 +3426,21 @@ export default function App() {
 
         const t = { ...evalOut.updatedTrade };
 
+        const triggeredPolicy = evalOut.evaluation.policyTriggered;
         if (
           evalOut.evaluation.shouldSellNow &&
           earlyPolicy.autoExecute &&
-          evalOut.evaluation.policyTriggered === 'TARGET_40_PERCENT'
+          (triggeredPolicy === 'TAKE_PROFIT_TARGET' ||
+            triggeredPolicy === 'TARGET_40_PERCENT' ||
+            triggeredPolicy === 'TRAILING_PROFIT')
         ) {
+          const canonicalTrigger: 'TAKE_PROFIT_TARGET' | 'TRAILING_PROFIT' =
+            triggeredPolicy === 'TRAILING_PROFIT' ? 'TRAILING_PROFIT' : 'TAKE_PROFIT_TARGET';
           const normCid = normalizeContractId(t.contract_id);
-          const minSalePrice = t.minimumSaleValue ?? calculateMinimumSaleValue(t.amount);
+          const minSalePrice =
+            canonicalTrigger === 'TRAILING_PROFIT'
+              ? t.currentTrailingFloor ?? Math.max(t.amount + 0.01, t.bidPrice ?? t.amount + 0.01)
+              : t.minimumSaleValue ?? calculateMinimumSaleValue(t.amount, t.takeProfitPercent);
           if (normCid && !tslSellRequestedRef.current.has(normCid) && !executionController.isSellPending(normCid)) {
             t.targetSellState = 'SELL_SUBMITTED';
             t.requestedSellPrice = minSalePrice;
@@ -3387,7 +3448,7 @@ export default function App() {
             sellTriggers.push({
               trade: t,
               reason: evalOut.evaluation.reason,
-              policyTriggered: 'TARGET_40_PERCENT',
+              policyTriggered: canonicalTrigger,
               minSalePrice,
             });
           }
@@ -3395,6 +3456,12 @@ export default function App() {
 
         if (
           t.peakProfit !== trade.peakProfit ||
+          t.peakProfitPercent !== trade.peakProfitPercent ||
+          t.trailingActivated !== trade.trailingActivated ||
+          t.currentTrailingFloor !== trade.currentTrailingFloor ||
+          t.currentTrailingFloorPercent !== trade.currentTrailingFloorPercent ||
+          t.trailingActivatedAt !== trade.trailingActivatedAt ||
+          t.trailingTriggeredAt !== trade.trailingTriggeredAt ||
           t.earlyExitDecision !== trade.earlyExitDecision ||
           t.earlyExitReason !== trade.earlyExitReason ||
           t.earlyExitPolicyTriggered !== trade.earlyExitPolicyTriggered ||
@@ -3410,7 +3477,11 @@ export default function App() {
         return trade;
       });
 
-      return stateChanged ? updatedList : prevOpen;
+      if (stateChanged) {
+        openTradesRef.current = updatedList;
+        return updatedList;
+      }
+      return prevOpen;
     });
 
     if (sellTriggers.length > 0) {
@@ -3443,11 +3514,14 @@ export default function App() {
           })
           .then((res) => {
             if (res.sold) {
+              const resolvedReason =
+                res.sellReason ??
+                (policyTriggered === 'TRAILING_PROFIT' ? 'TRAILING_PROFIT' : 'TAKE_PROFIT_TARGET');
               openTradesRef.current = openTradesRef.current.map((t) =>
                 contractIdsMatch(t.contract_id ?? t.id, normCid)
                   ? {
                       ...t,
-                      sellReason: 'TARGET_40_PERCENT',
+                      sellReason: resolvedReason,
                       soldFor: res.soldFor,
                       requestedSellPrice: res.requestedSellPrice ?? minSalePrice,
                       targetTriggeredAt: res.targetTriggeredAt ?? trade.targetTriggeredAt,
@@ -3456,7 +3530,9 @@ export default function App() {
                   : t
               );
               addLog(
-                `🎯 [+40% TARGET AUTO-SELL] ${reason} — broker confirmed sale #${normCid} for $${res.soldFor?.toFixed(2)}.`,
+                resolvedReason === 'TRAILING_PROFIT'
+                  ? `🛡️ [PROFIT TRAILING AUTO-SELL] ${reason} — broker confirmed sale #${normCid} for $${res.soldFor?.toFixed(2)}.`
+                  : `🎯 [TAKE-PROFIT AUTO-SELL] ${reason} — broker confirmed sale #${normCid} for $${res.soldFor?.toFixed(2)}.`,
                 'success'
               );
             } else {
@@ -3473,7 +3549,7 @@ export default function App() {
                     : t
                 )
               );
-              addLog(`+40% auto-sell deferred on #${normCid}; resumed monitoring (${res.reason}).`, 'warn');
+              addLog(`Auto-sell deferred on #${normCid}; resumed monitoring (${res.reason}).`, 'warn');
             }
           });
       });
@@ -3681,11 +3757,15 @@ export default function App() {
           timestamp: Date.now(),
         };
       },
-      tighten_stop: () => {
+      tighten_stop: (args) => {
+        const nextDist = typeof args?.trailingDistancePercent === 'number'
+          ? Math.max(2, Math.min(50, Number(args.trailingDistancePercent)))
+          : Math.max(4, (settings.earlyExit?.trailingDistancePercent ?? 10) - 2);
+        updateEarlyExit({ profitTrailingEnabled: true, trailingDistancePercent: nextDist });
         return {
-          status: 'REJECTED',
+          status: 'SUCCESS',
           action: 'tighten_stop',
-          message: 'Trailing stops and dynamic profit-locks are disabled. All open contracts use strict Target-Only +40% auto-selling.',
+          message: `Profit trailing tightened to ${nextDist}% drop from peak profit (never sells losing positions).`,
           timestamp: Date.now(),
         };
       },
@@ -4092,6 +4172,7 @@ export default function App() {
             openTrades={openTrades}
             closedTrades={closedTrades}
             onEarlyExit={handleEarlyExit}
+            onUpdateOpenContractTakeProfit={handleUpdateOpenContractTakeProfit}
             onOpenCritiqueModal={(trade) => setSelectedCritiqueTrade(trade)}
             sizingMode={sizingMode}
             onSizingModeChange={setSizingMode}
@@ -4294,6 +4375,10 @@ export default function App() {
         onRunAutonomousStep={runSubAgentStep}
         isAutonomousRunning={isAutonomousRunning}
         lastAutonomousDecision={lastSubagentDecision}
+        selectedSymbol={selectedSymbol}
+        candles={candles}
+        baselineTrades={closedTrades}
+        firebaseUid={user?.uid}
         onToggleAutonomous={() => {
           const next = !isAutonomousRunning;
           setIsAutonomousRunning(next);
@@ -4545,6 +4630,8 @@ export default function App() {
         onOpenSubAgentModal={() => setIsSubAgentModalOpen(true)}
         trailingStopConfig={trailingStopConfig}
         onTrailingStopConfigChange={setTrailingStopConfig}
+        candles={candles}
+        firebaseUid={user?.uid}
       />
 
       {/* Fullscreen High-Density Trading Workspace Expansion */}

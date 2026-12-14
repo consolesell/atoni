@@ -1367,10 +1367,51 @@ Provide a post-trade debrief in JSON format including key lessons, execution qua
   }
 });
 
+// Allowlisted Strategy Workspace File Helpers
+const WORKSPACE_ROOT = path.resolve(process.cwd());
+const ALLOWED_STRATEGY_FILES = new Map<string, string>([
+  ["sbagent.md", path.resolve(WORKSPACE_ROOT, "sbagent.md")],
+  ["strategies.md", path.resolve(WORKSPACE_ROOT, "strategies.md")],
+  [".sbagent.md.backup", path.resolve(WORKSPACE_ROOT, ".sbagent.md.backup")],
+  [".strategy-workspace-history.json", path.resolve(WORKSPACE_ROOT, ".strategy-workspace-history.json")],
+]);
+
+function resolveAllowedStrategyFile(key: string): string {
+  const resolved = ALLOWED_STRATEGY_FILES.get(key);
+  if (!resolved || !resolved.startsWith(WORKSPACE_ROOT + path.sep)) {
+    throw new Error(`Disallowed strategy workspace path: ${key}`);
+  }
+  return resolved;
+}
+
+function writeFileAtomically(targetPath: string, content: string): void {
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, content, "utf-8");
+  fs.renameSync(tmpPath, targetPath);
+}
+
+function readStrategyHistoryFromDisk(): any[] {
+  try {
+    const historyPath = resolveAllowedStrategyFile(".strategy-workspace-history.json");
+    if (!fs.existsSync(historyPath)) return [];
+    const raw = fs.readFileSync(historyPath, "utf-8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStrategyHistoryToDisk(entries: any[]): void {
+  const historyPath = resolveAllowedStrategyFile(".strategy-workspace-history.json");
+  const bounded = Array.isArray(entries) ? entries.slice(0, 50) : [];
+  writeFileAtomically(historyPath, JSON.stringify(bounded, null, 2));
+}
+
 // Autonomous Subagent File Reading (sbagent.md)
 app.get("/api/subagent/script", async (_req, res) => {
   try {
-    const filePath = path.join(process.cwd(), "sbagent.md");
+    const filePath = resolveAllowedStrategyFile("sbagent.md");
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ success: false, error: "sbagent.md not found" });
     }
@@ -1381,16 +1422,200 @@ app.get("/api/subagent/script", async (_req, res) => {
   }
 });
 
-// Autonomous Subagent File Saving (sbagent.md)
+// Autonomous Subagent File Saving (sbagent.md) with atomic backup
 app.post("/api/subagent/script", async (req, res) => {
   try {
     const { content } = req.body;
-    if (typeof content !== "string") {
-      return res.status(400).json({ success: false, error: "Content must be a string" });
+    if (typeof content !== "string" || content.length > 250_000) {
+      return res.status(400).json({ success: false, error: "Invalid sbagent.md content payload" });
     }
-    const filePath = path.join(process.cwd(), "sbagent.md");
-    fs.writeFileSync(filePath, content, "utf-8");
+    const filePath = resolveAllowedStrategyFile("sbagent.md");
+    const backupPath = resolveAllowedStrategyFile(".sbagent.md.backup");
+    if (fs.existsSync(filePath)) {
+      writeFileAtomically(backupPath, fs.readFileSync(filePath, "utf-8"));
+    }
+    writeFileAtomically(filePath, content);
     res.json({ success: true, message: "sbagent.md updated successfully" });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Strategy Workspace (strategies.md -> validation -> sbagent.md) State
+app.get("/api/strategy-workspace/state", async (_req, res) => {
+  try {
+    const strategiesPath = resolveAllowedStrategyFile("strategies.md");
+    const sbagentPath = resolveAllowedStrategyFile("sbagent.md");
+    const strategiesMd = fs.existsSync(strategiesPath)
+      ? fs.readFileSync(strategiesPath, "utf-8")
+      : "";
+    const sbagentMd = fs.existsSync(sbagentPath)
+      ? fs.readFileSync(sbagentPath, "utf-8")
+      : "";
+    const history = readStrategyHistoryFromDisk();
+    res.json({
+      success: true,
+      strategiesMd,
+      sbagentMd,
+      history,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Save strategies.md draft & optional validation/audit history entry atomically
+app.post("/api/strategy-workspace/draft", async (req, res) => {
+  try {
+    const { strategiesMd, historyEntry } = req.body || {};
+    if (typeof strategiesMd !== "string" || strategiesMd.length > 200_000) {
+      return res.status(400).json({ success: false, error: "Invalid strategies.md content" });
+    }
+    const strategiesPath = resolveAllowedStrategyFile("strategies.md");
+    writeFileAtomically(strategiesPath, strategiesMd);
+
+    let history = readStrategyHistoryFromDisk();
+    if (historyEntry && typeof historyEntry === "object" && typeof historyEntry.versionId === "string") {
+      history = [
+        historyEntry,
+        ...history.filter((entry: any) => entry?.versionId !== historyEntry.versionId),
+      ];
+      writeStrategyHistoryToDisk(history);
+    }
+
+    res.json({ success: true, history });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Safely apply an approved & operator-confirmed strategy patch to sbagent.md
+app.post("/api/strategy-workspace/apply", async (req, res) => {
+  try {
+    const {
+      strategiesMd,
+      expectedBefore,
+      sbagentAfter,
+      operatorConfirmed,
+      historyEntry,
+    } = req.body || {};
+
+    if (operatorConfirmed !== true) {
+      return res.status(400).json({
+        success: false,
+        error: "Explicit operator confirmation is required before updating sbagent.md.",
+      });
+    }
+    if (typeof sbagentAfter !== "string" || sbagentAfter.trim().length < 50 || sbagentAfter.length > 300_000) {
+      return res.status(400).json({ success: false, error: "Invalid sbagent.md patch content" });
+    }
+
+    const sbagentPath = resolveAllowedStrategyFile("sbagent.md");
+    const backupPath = resolveAllowedStrategyFile(".sbagent.md.backup");
+    const currentContent = fs.existsSync(sbagentPath)
+      ? fs.readFileSync(sbagentPath, "utf-8")
+      : "";
+
+    if (typeof expectedBefore === "string" && expectedBefore !== currentContent) {
+      return res.status(409).json({
+        success: false,
+        error: "sbagent.md changed on disk since diff preview was generated. Reload and review diff again.",
+      });
+    }
+
+    // Mandatory core governance sanity guard on server write boundary
+    if (!sbagentAfter.includes("45") || !sbagentAfter.includes("59") || !sbagentAfter.includes("Kelly")) {
+      return res.status(400).json({
+        success: false,
+        error: "Rejected: proposed sbagent.md omits mandatory Kelly risk or 45-59m duration governance anchors.",
+      });
+    }
+
+    // 1. Atomic backup first
+    writeFileAtomically(backupPath, currentContent);
+    // 2. Atomic update to sbagent.md
+    writeFileAtomically(sbagentPath, sbagentAfter);
+    // 3. Optionally sync strategies.md too
+    if (typeof strategiesMd === "string" && strategiesMd.length <= 200_000) {
+      writeFileAtomically(resolveAllowedStrategyFile("strategies.md"), strategiesMd);
+    }
+
+    let history = readStrategyHistoryFromDisk();
+    if (historyEntry && typeof historyEntry === "object" && typeof historyEntry.versionId === "string") {
+      const finalizedEntry = {
+        ...historyEntry,
+        sbagentBefore: currentContent,
+        sbagentAfter,
+        status: "APPROVED",
+        appliedAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      history = [
+        finalizedEntry,
+        ...history.filter((entry: any) => entry?.versionId !== finalizedEntry.versionId),
+      ];
+      writeStrategyHistoryToDisk(history);
+    }
+
+    res.json({
+      success: true,
+      sbagentMd: sbagentAfter,
+      history,
+      message: "Approved strategy incorporated safely into sbagent.md with backup.",
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Rollback sbagent.md to a prior saved version or .sbagent.md.backup atomically
+app.post("/api/strategy-workspace/rollback", async (req, res) => {
+  try {
+    const { versionId } = req.body || {};
+    const sbagentPath = resolveAllowedStrategyFile("sbagent.md");
+    const backupPath = resolveAllowedStrategyFile(".sbagent.md.backup");
+    const currentContent = fs.existsSync(sbagentPath)
+      ? fs.readFileSync(sbagentPath, "utf-8")
+      : "";
+
+    let history = readStrategyHistoryFromDisk();
+    let restoreContent: string | null = null;
+    let rolledBackTitle = "Previous Backup";
+
+    if (typeof versionId === "string" && versionId.length > 0) {
+      const target = history.find((entry: any) => entry?.versionId === versionId);
+      if (target && typeof target.sbagentBefore === "string" && target.sbagentBefore.trim().length > 20) {
+        restoreContent = target.sbagentBefore;
+        rolledBackTitle = target.strategyName || versionId;
+        history = history.map((entry: any) =>
+          entry?.versionId === versionId
+            ? { ...entry, rolledBackAt: Date.now(), updatedAt: Date.now() }
+            : entry
+        );
+      }
+    }
+
+    if (!restoreContent && fs.existsSync(backupPath)) {
+      restoreContent = fs.readFileSync(backupPath, "utf-8");
+    }
+
+    if (!restoreContent) {
+      return res.status(404).json({
+        success: false,
+        error: "No backup or prior version snapshot found to roll back.",
+      });
+    }
+
+    writeFileAtomically(backupPath, currentContent);
+    writeFileAtomically(sbagentPath, restoreContent);
+    writeStrategyHistoryToDisk(history);
+
+    res.json({
+      success: true,
+      sbagentMd: restoreContent,
+      history,
+      message: `Rolled back sbagent.md (${rolledBackTitle}) safely.`,
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

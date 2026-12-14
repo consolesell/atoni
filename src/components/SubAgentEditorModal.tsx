@@ -17,11 +17,14 @@ import {
   Search,
   ExternalLink,
   X,
+  FlaskConical,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { sound } from '../lib/soundEngine';
 import { triggerHaptic } from '../lib/haptics';
 import { getAIRequestHeaders } from '../lib/aiClientConfig';
+import { Candle, TradeRecord } from '../types/trading';
+import { StrategyLaboratoryPanel } from './StrategyLaboratoryPanel';
 
 interface SubAgentEditorModalProps {
   isOpen: boolean;
@@ -36,6 +39,10 @@ interface SubAgentEditorModalProps {
     timestamp?: string;
   } | null;
   onToggleAutonomous: () => void;
+  selectedSymbol?: string;
+  candles?: Candle[];
+  baselineTrades?: TradeRecord[];
+  firebaseUid?: string | null;
 }
 
 interface WorkspaceFile {
@@ -52,12 +59,16 @@ export const SubAgentEditorModal: React.FC<SubAgentEditorModalProps> = ({
   isAutonomousRunning,
   lastAutonomousDecision,
   onToggleAutonomous,
+  selectedSymbol,
+  candles,
+  baselineTrades,
+  firebaseUid,
 }) => {
   const [content, setContent] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'editor' | 'preview' | 'telemetry' | 'audit'>('editor');
+  const [activeTab, setActiveTab] = useState<'editor' | 'strategy_lab' | 'preview' | 'telemetry' | 'audit'>('editor');
 
   // Workspace inspection state
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFile[]>([]);
@@ -247,6 +258,20 @@ export const SubAgentEditorModal: React.FC<SubAgentEditorModalProps> = ({
               type="button"
               onClick={() => {
                 triggerHaptic('light');
+                setActiveTab('strategy_lab');
+              }}
+              className={`min-h-[40px] px-3 py-1 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                activeTab === 'strategy_lab'
+                  ? 'surface-elevated text-indigo-300 border border-indigo-500/40'
+                  : 'text-theme-secondary hover:text-indigo-200'
+              }`}
+            >
+              <FlaskConical className="w-3.5 h-3.5 text-indigo-400" /> Strategy Lab (strategies.md)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
                 setActiveTab('preview');
               }}
               className={`min-h-[40px] px-3 py-1 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 whitespace-nowrap ${
@@ -324,6 +349,14 @@ export const SubAgentEditorModal: React.FC<SubAgentEditorModalProps> = ({
                 spellCheck={false}
               />
             </div>
+          ) : activeTab === 'strategy_lab' ? (
+            <StrategyLaboratoryPanel
+              selectedSymbol={selectedSymbol}
+              candles={candles}
+              baselineTrades={baselineTrades}
+              firebaseUid={firebaseUid}
+              onSbagentUpdated={(nextMd) => setContent(nextMd)}
+            />
           ) : activeTab === 'preview' ? (
             <div className="h-[55vh] p-4 bg-slate-950/60 border border-slate-800/80 rounded-xl overflow-y-auto font-sans text-xs text-slate-300 space-y-3 whitespace-pre-wrap leading-relaxed">
               {content}

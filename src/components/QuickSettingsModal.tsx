@@ -21,6 +21,8 @@ import { voice } from '../lib/voiceEngine';
 import { PRESET_DURATIONS, formatDurationLabel } from '../lib/adaptiveDurationEngine';
 import { formatMoney, getCurrencySymbol } from '../lib/currency';
 import { triggerHaptic } from '../lib/haptics';
+import { useTerminalSettings } from '../context/TerminalSettingsContext';
+import { calculateTargetProfitAmount } from '../lib/earlySellingEngine';
 
 interface QuickSettingsModalProps {
   isOpen: boolean;
@@ -58,9 +60,12 @@ export const QuickSettingsModal: React.FC<QuickSettingsModalProps> = ({
   lastSyncTime,
   currency = 'USD',
 }) => {
+  const { settings, updateEarlyExit } = useTerminalSettings();
   const [voiceEnabled, setVoiceEnabled] = useState(() => voice.getState().isEnabled);
   const [syncStatusMsg, setSyncStatusMsg] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const activeTpPercent = settings.earlyExit?.takeProfitPercent ?? 40;
+  const trailingOn = settings.earlyExit?.profitTrailingEnabled !== false;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -216,6 +221,56 @@ export const QuickSettingsModal: React.FC<QuickSettingsModalProps> = ({
                   }`}
                 >
                   {preset.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 2b. Take-Profit & Profit Trailing Quick Controls */}
+        <div className="flex flex-col gap-2.5 surface-muted p-3 rounded-xl border border-theme">
+          <div className="flex items-center justify-between text-xs font-mono">
+            <span className="text-theme-secondary font-bold">
+              TAKE PROFIT: <span className="text-emerald-400">+{activeTpPercent}%</span>{' '}
+              <span className="text-[10px] text-theme-muted tabular-nums">
+                (+{formatMoney(calculateTargetProfitAmount(stake, activeTpPercent), currency)})
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                updateEarlyExit({ profitTrailingEnabled: !trailingOn });
+                triggerHaptic('selection');
+                sound.play('toggle');
+              }}
+              className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                trailingOn
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                  : 'surface-card text-theme-muted border-theme'
+              }`}
+            >
+              Trail: {trailingOn ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          <div className="grid grid-cols-5 gap-1.5">
+            {[20, 30, 40, 50, 60].map((pct) => {
+              const isSelected = Math.abs(activeTpPercent - pct) < 0.01;
+              return (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => {
+                    updateEarlyExit({ takeProfitPercent: pct, profitTargetPercent: pct });
+                    triggerHaptic('selection');
+                    sound.play('click');
+                  }}
+                  className={`min-h-[38px] py-1.5 rounded-lg text-xs font-mono font-bold tabular-nums transition-all border cursor-pointer ${
+                    isSelected
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-sm'
+                      : 'surface-card text-theme-secondary border-theme hover:text-theme-primary'
+                  }`}
+                >
+                  +{pct}%
                 </button>
               );
             })}

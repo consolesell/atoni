@@ -237,7 +237,7 @@ test('H3. ExecutionController rejects missing contract_id, keys by real contract
   assert.equal(autoTargetSell.sold, true);
   assert.equal(autoTargetSell.soldFor, 7.0);
   assert.equal(autoTargetSell.profit, 2.0);
-  assert.equal(autoTargetSell.sellReason, 'TARGET_40_PERCENT');
+  assert.equal(autoTargetSell.sellReason, 'TAKE_PROFIT_TARGET');
 
   // Independent manual resale remains permitted at operator price when isValidToSell is true
   const manualSell = await controller.executeSell({

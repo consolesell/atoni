@@ -39,6 +39,7 @@ interface PositionsDrawerProps {
   closedTrades: TradeRecord[];
   currentPrice: number;
   onEarlyExit: (tradeId: string) => void;
+  onUpdateOpenContractTakeProfit?: (tradeId: string, takeProfitPercent: number) => void;
   onOpenCritiqueModal: (trade: TradeRecord) => void;
   decimals?: number;
   currency?: string;
@@ -74,6 +75,7 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
   closedTrades,
   currentPrice,
   onEarlyExit,
+  onUpdateOpenContractTakeProfit,
   onOpenCritiqueModal,
   decimals = 3,
   currency = 'USD',
@@ -81,6 +83,8 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'open' | 'history'>('open');
   const [expandedTradeId, setExpandedTradeId] = useState<string | null>(null);
+  const [editingTpId, setEditingTpId] = useState<string | null>(null);
+  const [editingTpValue, setEditingTpValue] = useState<string>('40');
   const [exitingTradeIds, setExitingTradeIds] = useState<Set<string>>(new Set());
   const [justSettledIds, setJustSettledIds] = useState<Set<string>>(new Set());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -418,8 +422,11 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
               const expiryCountdown = hasExpiry
                 ? formatRemainingCountdown(trade.brokerConfirmedExpiryMs!, nowMs)
                 : null;
-              const targetProfit = trade.targetProfitAmount ?? calculateTargetProfitAmount(trade.amount);
-              const minSaleValue = trade.minimumSaleValue ?? calculateMinimumSaleValue(trade.amount);
+              const contractTpPercent = trade.takeProfitPercent ?? 40;
+              const targetProfit =
+                trade.targetProfitAmount ?? calculateTargetProfitAmount(trade.amount, contractTpPercent);
+              const minSaleValue =
+                trade.minimumSaleValue ?? calculateMinimumSaleValue(trade.amount, contractTpPercent);
               const liveBid =
                 trade.isDerivRealTime && typeof trade.bidPrice === 'number' && trade.bidPrice > 0
                   ? trade.bidPrice
@@ -428,6 +435,13 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                 liveBid !== null && targetProfit > 0
                   ? Math.min(100, Math.max(0, ((liveBid - trade.amount) / targetProfit) * 100))
                   : 0;
+              const peakProfitVal = trade.peakProfit ?? 0;
+              const peakProfitPct =
+                trade.peakProfitPercent ??
+                (trade.amount > 0 ? Number(((peakProfitVal / trade.amount) * 100).toFixed(1)) : 0);
+              const trailingArmed = Boolean(trade.trailingActivated && trade.profitTrailingEnabled !== false);
+              const trailingFloorVal = trade.currentTrailingFloor;
+              const trailingFloorPct = trade.currentTrailingFloorPercent;
               const confirmedDur =
                 trade.brokerConfirmedDuration ?? trade.requestedDuration ?? trade.duration;
               const confirmedDurUnit =
@@ -521,8 +535,16 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                           </span>
                           <span>·</span>
                           <span className="text-theme-muted">
-                            {targetProgressPct.toFixed(0)}% to +40%
+                            {targetProgressPct.toFixed(0)}% to +{contractTpPercent}%
                           </span>
+                          {trailingArmed && typeof trailingFloorPct === 'number' && (
+                            <>
+                              <span>·</span>
+                              <span className="text-emerald-400 font-bold">
+                                Trail Floor +{trailingFloorPct.toFixed(1)}%
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -555,8 +577,8 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                     </div>
                   </button>
 
-                  {/* Live progress bar toward +40% net-profit target */}
-                  <div className="w-full h-1.5 bg-slate-800/45" title={`${targetProgressPct.toFixed(1)}% toward +40% target`}>
+                  {/* Live progress bar toward take-profit target */}
+                  <div className="w-full h-1.5 bg-slate-800/45" title={`${targetProgressPct.toFixed(1)}% toward +${contractTpPercent}% target`}>
                     <div
                       className={`h-full transition-all duration-300 ${
                         targetProgressPct >= 100 ? 'bg-emerald-400' : 'bg-cyan-500/80'
@@ -575,24 +597,81 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                           </span>
                         </div>
                         <div>
-                          <span className="text-theme-muted block">+40% Target Profit</span>
+                          <span className="text-theme-muted block">+{contractTpPercent}% Target Profit</span>
                           <span className="text-emerald-400 font-bold">
                             {formatSignedMoney(targetProfit, currency)}
                           </span>
                         </div>
                         <div>
-                          <span className="text-theme-muted block">Min Sale Value (1.40x)</span>
+                          <span className="text-theme-muted block">
+                            Min Sale ({(1 + contractTpPercent / 100).toFixed(2)}x)
+                          </span>
                           <span className="text-cyan-400 font-bold">
                             {formatMoney(minSaleValue, currency)}
                           </span>
                         </div>
                         <div>
-                          <span className="text-theme-muted block">Live Bid Quote</span>
+                          <span className="text-theme-muted block">Peak / Trail Floor</span>
                           <span className="text-theme-primary font-bold">
-                            {liveBid !== null ? formatMoney(liveBid, currency) : 'Syncing POC'}
+                            {formatSignedMoney(peakProfitVal, currency)} (+{peakProfitPct.toFixed(1)}%)
+                            {trailingArmed && typeof trailingFloorVal === 'number'
+                              ? ` → ${formatMoney(trailingFloorVal, currency)}`
+                              : ''}
                           </span>
                         </div>
                       </div>
+
+                      {onUpdateOpenContractTakeProfit && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] surface-muted px-2.5 py-1.5 rounded-lg border border-theme">
+                          <span className="text-theme-secondary">
+                            Open Contract TP Snapshot: <strong className="text-emerald-400">+{contractTpPercent}%</strong>
+                          </span>
+                          {editingTpId === tradeId ? (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={5}
+                                max={500}
+                                value={editingTpValue}
+                                onChange={(e) => setEditingTpValue(e.target.value)}
+                                className="w-16 min-h-[28px] surface-card border border-theme rounded px-2 text-theme-primary font-bold tabular-nums"
+                                aria-label="Edit open contract take profit percentage"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const num = Number(editingTpValue);
+                                  if (Number.isFinite(num) && num >= 5 && num <= 500) {
+                                    onUpdateOpenContractTakeProfit(tradeId, num);
+                                    setEditingTpId(null);
+                                  }
+                                }}
+                                className="px-2 py-1 rounded bg-emerald-500 text-slate-950 font-bold cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingTpId(null)}
+                                className="px-2 py-1 rounded surface-card border border-theme text-theme-muted cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTpId(tradeId);
+                                setEditingTpValue(String(contractTpPercent));
+                              }}
+                              className="px-2 py-1 rounded surface-card border border-theme text-cyan-300 hover:border-cyan-500/50 font-bold cursor-pointer"
+                            >
+                              Adjust TP %
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap items-center justify-between gap-3 text-theme-secondary text-[11px] tabular-nums">
                         <div className="flex flex-wrap items-center gap-3">
@@ -813,8 +892,13 @@ export const PositionsDrawer: React.FC<PositionsDrawerProps> = ({
                             >
                               {isCall ? 'RISE' : 'FALL'}
                             </span>
-                            {trade.sellReason === 'TARGET_40_PERCENT' ? (
-                              <span className="text-[10px] text-emerald-400 font-bold">· +40% Target</span>
+                            {trade.sellReason === 'TRAILING_PROFIT' ? (
+                              <span className="text-[10px] text-emerald-300 font-bold">· Trailing Profit</span>
+                            ) : trade.sellReason === 'TAKE_PROFIT_TARGET' ||
+                              trade.sellReason === 'TARGET_40_PERCENT' ? (
+                              <span className="text-[10px] text-emerald-400 font-bold">
+                                · +{trade.takeProfitPercent ?? 40}% Target
+                              </span>
                             ) : trade.sellReason === 'MANUAL' ? (
                               <span className="text-[10px] text-cyan-400 font-semibold">· Manual Exit</span>
                             ) : trade.sellReason === 'BROKER_EXPIRY' ? (

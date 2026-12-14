@@ -36,13 +36,29 @@ const LEGACY_SETTINGS_KEY = 'terminal_settings_v4';
 const LEGACY_ZUSTAND_CONFIG_KEY = 'sbatomic_terminal_config_v4';
 const LEGACY_AUTONOMY_PRESET_KEY = 'sbagent_autonomy_preset_v1';
 
+export const TRAILING_POLICY_VERSION = 'v1.0';
+export const DEFAULT_TAKE_PROFIT_PERCENT = 40;
+export const MIN_TAKE_PROFIT_PERCENT = 5;
+export const MAX_TAKE_PROFIT_PERCENT = 500;
+export const DEFAULT_TRAILING_ACTIVATION_PERCENT = 15;
+export const DEFAULT_TRAILING_DISTANCE_PERCENT = 10;
+export const DEFAULT_MIN_LOCKED_PROFIT_PERCENT = 5;
+
 export const DEFAULT_EARLY_EXIT_POLICY: EarlyExitPolicyConfig = {
   enabled: true,
   autoExecute: true,
   profitTargetEnabled: true,
-  profitTargetPercent: 40,
+  profitTargetPercent: DEFAULT_TAKE_PROFIT_PERCENT,
+  takeProfitPercent: DEFAULT_TAKE_PROFIT_PERCENT,
+  minTakeProfitPercent: MIN_TAKE_PROFIT_PERCENT,
+  maxTakeProfitPercent: MAX_TAKE_PROFIT_PERCENT,
+  profitTrailingEnabled: true,
+  trailingActivationPercent: DEFAULT_TRAILING_ACTIVATION_PERCENT,
+  trailingDistancePercent: DEFAULT_TRAILING_DISTANCE_PERCENT,
+  minimumLockedProfitPercent: DEFAULT_MIN_LOCKED_PROFIT_PERCENT,
+  trailingPolicyVersion: TRAILING_POLICY_VERSION,
   profitProtectionEnabled: false,
-  profitLockTriggerPercent: 40,
+  profitLockTriggerPercent: DEFAULT_TAKE_PROFIT_PERCENT,
   profitProtectionDrawdownPercent: 0,
   trailingStopEnabled: false,
   reversalExitEnabled: false,
@@ -344,27 +360,66 @@ export class ConfigurationManager {
         minConfidence: clamp(raw.consensus.minConfidence, 0.2, 0.95),
         agreementRatioRequired: clamp(raw.consensus.agreementRatioRequired, 0.4, 1.0),
       },
-      earlyExit: {
-        ...DEFAULT_EARLY_EXIT_POLICY,
-        enabled: raw.earlyExit?.enabled ?? true,
-        autoExecute: raw.earlyExit?.autoExecute ?? true,
-        profitTargetEnabled: true,
-        profitTargetPercent: 40,
-        profitProtectionEnabled: false,
-        profitLockTriggerPercent: 40,
-        profitProtectionDrawdownPercent: 0,
-        trailingStopEnabled: false,
-        reversalExitEnabled: false,
-        signalDeteriorationEnabled: false,
-        maxLossExitEnabled: false,
-        timeDecayExitEnabled: false,
-        strategyOverrides: {},
-      },
+      earlyExit: (() => {
+        const incoming = raw.earlyExit as Partial<EarlyExitPolicyConfig> | undefined;
+        const minTp = clamp(incoming?.minTakeProfitPercent ?? MIN_TAKE_PROFIT_PERCENT, 1, 50);
+        const maxTp = clamp(incoming?.maxTakeProfitPercent ?? MAX_TAKE_PROFIT_PERCENT, minTp, 1000);
+        const rawTp = incoming?.takeProfitPercent ?? incoming?.profitTargetPercent ?? DEFAULT_TAKE_PROFIT_PERCENT;
+        const tp = Number(clamp(Number(rawTp), minTp, maxTp).toFixed(2));
+        const hasModernTrailingPolicy = Boolean(incoming?.trailingPolicyVersion);
+        const profitTrailingEnabled =
+          hasModernTrailingPolicy && typeof incoming?.profitTrailingEnabled === 'boolean'
+            ? incoming.profitTrailingEnabled
+            : true;
+        const trailingActivationPercent = Number(
+          clamp(incoming?.trailingActivationPercent ?? DEFAULT_TRAILING_ACTIVATION_PERCENT, 2, Math.max(2, tp - 1)).toFixed(2)
+        );
+        const trailingDistancePercent = Number(
+          clamp(incoming?.trailingDistancePercent ?? DEFAULT_TRAILING_DISTANCE_PERCENT, 1, 100).toFixed(2)
+        );
+        const minimumLockedProfitPercent = Number(
+          clamp(
+            incoming?.minimumLockedProfitPercent ?? DEFAULT_MIN_LOCKED_PROFIT_PERCENT,
+            1,
+            Math.max(1, trailingActivationPercent - 0.5)
+          ).toFixed(2)
+        );
+        return {
+          ...DEFAULT_EARLY_EXIT_POLICY,
+          enabled: incoming?.enabled ?? true,
+          autoExecute: incoming?.autoExecute ?? true,
+          profitTargetEnabled: incoming?.profitTargetEnabled ?? true,
+          profitTargetPercent: tp,
+          takeProfitPercent: tp,
+          minTakeProfitPercent: minTp,
+          maxTakeProfitPercent: maxTp,
+          profitTrailingEnabled,
+          trailingActivationPercent,
+          trailingDistancePercent,
+          minimumLockedProfitPercent,
+          trailingPolicyVersion: TRAILING_POLICY_VERSION,
+          profitProtectionEnabled: false,
+          profitLockTriggerPercent: tp,
+          profitProtectionDrawdownPercent: 0,
+          trailingStopEnabled: false,
+          reversalExitEnabled: false,
+          signalDeteriorationEnabled: false,
+          maxLossExitEnabled: false,
+          timeDecayExitEnabled: false,
+          strategyOverrides: {},
+        };
+      })(),
       trailingStop: {
         ...raw.trailingStop,
         enabled: false,
         profitLockEnabled: false,
-        profitLockThresholdPercent: 40,
+        profitLockThresholdPercent: Number(
+          clamp(
+            raw.earlyExit?.takeProfitPercent ?? raw.earlyExit?.profitTargetPercent ?? DEFAULT_TAKE_PROFIT_PERCENT,
+            MIN_TAKE_PROFIT_PERCENT,
+            MAX_TAKE_PROFIT_PERCENT
+          ).toFixed(2)
+        ),
         profitLockSecuredPercent: 0,
       },
       durationGovernance: {

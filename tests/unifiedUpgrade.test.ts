@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { AutonomyManager } from '../src/lib/autonomyManager.ts';
-import { ConfigurationManager } from '../src/lib/configurationManager.ts';
+import { ConfigurationManager, DEFAULT_EARLY_EXIT_POLICY } from '../src/lib/configurationManager.ts';
 import { ExecutionBrokerAdapter, ExecutionController } from '../src/lib/executionController.ts';
 import { EarlySellingEngine } from '../src/lib/earlySellingEngine.ts';
 import { IntelligenceManager } from '../src/lib/intelligenceManager.ts';
@@ -338,7 +338,7 @@ test('3. EarlySellingEngine & ExecutionController.executeSell enforce is_valid_t
   });
   assert.equal(invalidSellEval.evaluation.shouldSellNow, false);
   assert.equal(invalidSellEval.evaluation.decision, 'MONITOR');
-  assert.equal(invalidSellEval.evaluation.policyTriggered, 'TARGET_40_PERCENT_WAITING_VALID_TO_SELL');
+  assert.equal(invalidSellEval.evaluation.policyTriggered, 'TAKE_PROFIT_TARGET_WAITING_VALID_TO_SELL');
 
   // Strict +40% net profit target hit ($14.00 bid on $10 stake) with isValidToSell = true -> SELL
   const targetEval = engine.evaluateContract({
@@ -347,23 +347,42 @@ test('3. EarlySellingEngine & ExecutionController.executeSell enforce is_valid_t
   });
   assert.equal(targetEval.evaluation.shouldSellNow, true);
   assert.equal(targetEval.evaluation.decision, 'SELL');
-  assert.equal(targetEval.evaluation.policyTriggered, 'TARGET_40_PERCENT');
+  assert.equal(targetEval.evaluation.policyTriggered, 'TAKE_PROFIT_TARGET');
   assert.equal(targetEval.updatedTrade.targetSellState, 'TARGET_REACHED');
 
-  // Legacy profit-protection pullback (peak +50%, live +20%) MUST HOLD under target-only +40% policy
-  const protectionEval = engine.evaluateContract({
+  // Profit trailing ON by default: pullback from +50% peak to +20% (<= +40% floor) triggers TRAILING_PROFIT
+  const trailingTriggerEval = engine.evaluateContract({
     trade: {
       ...baseTrade,
       isValidToSell: true,
       peakProfit: 5.0, // +50%
+      peakProfitPercent: 50,
+      trailingActivated: true,
       profit: 2.0, // +20%
       bidPrice: 12.0,
     },
     currentSpot: 1004,
   });
-  assert.equal(protectionEval.evaluation.shouldSellNow, false);
-  assert.equal(protectionEval.evaluation.decision, 'HOLD');
-  assert.equal(protectionEval.evaluation.policyTriggered, null);
+  assert.equal(trailingTriggerEval.evaluation.shouldSellNow, true);
+  assert.equal(trailingTriggerEval.evaluation.decision, 'SELL');
+  assert.equal(trailingTriggerEval.evaluation.policyTriggered, 'TRAILING_PROFIT');
+
+  // When profitTrailingEnabled is explicitly disabled, sub-target pullback (+20%) MUST HOLD
+  const trailingDisabledEval = engine.evaluateContract({
+    trade: {
+      ...baseTrade,
+      isValidToSell: true,
+      profitTrailingEnabled: false,
+      peakProfit: 5.0,
+      profit: 2.0,
+      bidPrice: 12.0,
+    },
+    policy: { ...DEFAULT_EARLY_EXIT_POLICY, profitTrailingEnabled: false },
+    currentSpot: 1004,
+  });
+  assert.equal(trailingDisabledEval.evaluation.shouldSellNow, false);
+  assert.equal(trailingDisabledEval.evaluation.decision, 'HOLD');
+  assert.equal(trailingDisabledEval.evaluation.policyTriggered, null);
 
   // ExecutionController.executeSell rejects isValidToSell=false, rejects legacy policy, & deduplicates in-flight sells
   const storage = new InMemoryStorage();
@@ -428,7 +447,7 @@ test('3. EarlySellingEngine & ExecutionController.executeSell enforce is_valid_t
   assert.equal(firstSellRes.status, 'SOLD');
   assert.equal(firstSellRes.requestedSellPrice, 14.0);
   assert.equal(firstSellRes.profit, 4.0);
-  assert.equal(firstSellRes.sellReason, 'TARGET_40_PERCENT');
+  assert.equal(firstSellRes.sellReason, 'TAKE_PROFIT_TARGET');
   assert.equal(controller.isSellPending('ct_1001'), false);
 });
 

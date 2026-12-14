@@ -31,7 +31,16 @@ import {
   STRICT_MAX_DURATION_MINUTES,
 } from '../lib/adaptiveDurationEngine';
 import { DEFAULT_TRAILING_STOP_CONFIG } from '../lib/trailingStopEngine';
-import { calculateTargetProfitAmount, calculateMinimumSaleValue } from '../lib/earlySellingEngine';
+import {
+  calculateTargetProfitAmount,
+  calculateMinimumSaleValue,
+  sanitizeTakeProfitPercent,
+} from '../lib/earlySellingEngine';
+import {
+  DEFAULT_TAKE_PROFIT_PERCENT,
+  MAX_TAKE_PROFIT_PERCENT,
+  MIN_TAKE_PROFIT_PERCENT,
+} from '../lib/configurationManager';
 import { sound } from '../lib/soundEngine';
 import { formatMoney, formatSignedMoney, stepStake } from '../lib/currency';
 import { triggerHaptic } from '../lib/haptics';
@@ -103,9 +112,17 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
   acdeEvaluation = null,
   durationGovernanceMode = 'ADAPTIVE_AUTO',
 }) => {
-  const { settings } = useTerminalSettings();
+  const { settings, updateEarlyExit } = useTerminalSettings();
   const minStake = propMinStake ?? settings.risk.minStake ?? 0.35;
   const maxStake = propMaxStake ?? 10000;
+  const exitPolicy = settings.earlyExit;
+  const activeTakeProfitPercent = exitPolicy?.takeProfitPercent ?? DEFAULT_TAKE_PROFIT_PERCENT;
+  const minTpPercent = exitPolicy?.minTakeProfitPercent ?? MIN_TAKE_PROFIT_PERCENT;
+  const maxTpPercent = exitPolicy?.maxTakeProfitPercent ?? MAX_TAKE_PROFIT_PERCENT;
+  const profitTrailingEnabled = exitPolicy?.profitTrailingEnabled !== false;
+  const trailingActivationPct = exitPolicy?.trailingActivationPercent ?? 15;
+  const trailingDistancePct = exitPolicy?.trailingDistancePercent ?? 10;
+  const minLockedPct = exitPolicy?.minimumLockedProfitPercent ?? 5;
 
   const [activeDeckTab, setActiveDeckTab] = useState<'standard' | 'sniper'>(
     sniperSetup?.isPrimed ? 'sniper' : 'standard'
@@ -113,6 +130,12 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
   const [stakeInput, setStakeInput] = useState<string>(String(stake));
   const [durationInput, setDurationInput] = useState<string>(String(duration));
   const [durationError, setDurationError] = useState<string | null>(null);
+  const [tpInput, setTpInput] = useState<string>(String(activeTakeProfitPercent));
+  const [tpError, setTpError] = useState<string | null>(null);
+  const [tpSavedMsg, setTpSavedMsg] = useState<string | null>(null);
+  const [showCustomTp, setShowCustomTp] = useState<boolean>(
+    ![20, 30, 40, 50, 60].includes(activeTakeProfitPercent)
+  );
 
   React.useEffect(() => {
     setDurationInput(String(duration));
@@ -122,14 +145,45 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
     setStakeInput(String(stake));
   }, [stake]);
 
+  React.useEffect(() => {
+    setTpInput(String(activeTakeProfitPercent));
+    if (![20, 30, 40, 50, 60].includes(activeTakeProfitPercent)) {
+      setShowCustomTp(true);
+    }
+  }, [activeTakeProfitPercent]);
+
+  const applyTakeProfitTarget = (rawPercent: number, showNotice = true) => {
+    if (!Number.isFinite(rawPercent) || rawPercent <= 0) {
+      setTpError('Take profit must be a positive number.');
+      return;
+    }
+    if (rawPercent < minTpPercent || rawPercent > maxTpPercent) {
+      setTpError(`Allowed take-profit range: ${minTpPercent}% – ${maxTpPercent}%.`);
+      return;
+    }
+    const clean = sanitizeTakeProfitPercent(rawPercent, minTpPercent, maxTpPercent);
+    setTpError(null);
+    setTpInput(String(clean));
+    updateEarlyExit({
+      takeProfitPercent: clean,
+      profitTargetPercent: clean,
+    });
+    triggerHaptic('selection');
+    sound.play('click');
+    if (showNotice) {
+      setTpSavedMsg(`Saved +${clean}% for new contracts`);
+      window.setTimeout(() => setTpSavedMsg(null), 2200);
+    }
+  };
+
   const quickStakes = React.useMemo(() => {
     const base = minStake < 1 ? [Number(minStake.toFixed(2)), 1, 5, 10, 25, 50] : [1, 5, 10, 25, 50, 100];
     return Array.from(new Set(base.filter((v) => v >= minStake && v <= maxStake))).slice(0, 6);
   }, [minStake, maxStake]);
 
   const filteredPresets = PRESET_DURATIONS.filter((d) => d.unit === 'minutes');
-  const targetProfitAmount = calculateTargetProfitAmount(stake);
-  const minimumSaleValue = calculateMinimumSaleValue(stake);
+  const targetProfitAmount = calculateTargetProfitAmount(stake, activeTakeProfitPercent);
+  const minimumSaleValue = calculateMinimumSaleValue(stake, activeTakeProfitPercent);
 
   // Benchmark payout multiplier (~95% standard Rise/Fall benchmark on Deriv prior to live proposal)
   const benchmarkPayoutRate = 0.95;
@@ -640,8 +694,8 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
             </div>
           </div>
 
-          {/* Target-Only +40% Auto-Sell Policy Card */}
-          <div className="p-3 rounded-xl border bg-emerald-500/10 border-emerald-500/35 flex flex-col gap-2">
+          {/* Configurable Take-Profit Target & Profit Trailing Policy Card */}
+          <div className="p-3 rounded-xl border bg-emerald-500/10 border-emerald-500/35 flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="p-1.5 rounded-lg border bg-emerald-500/20 text-emerald-400 border-emerald-500/40 shrink-0">
@@ -649,29 +703,149 @@ export const TradeControls: React.FC<TradeControlsProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-mono font-bold text-theme-primary flex items-center gap-1.5 flex-wrap">
-                    <span>Target-Only +40% Auto-Sell</span>
-                    <span className="text-[10px] font-bold text-emerald-400">· ENFORCED</span>
+                    <span>Take-Profit +{activeTakeProfitPercent}%</span>
+                    {tpSavedMsg && (
+                      <span className="text-[10px] font-bold text-emerald-400">· {tpSavedMsg}</span>
+                    )}
                   </div>
                   <p className="text-[10px] text-theme-secondary font-mono truncate">
-                    Trailing stop &amp; early-loss cuts disabled
+                    Applies to new contracts · live quote required
                   </p>
                 </div>
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCustomTp(false);
+                  applyTakeProfitTarget(DEFAULT_TAKE_PROFIT_PERCENT);
+                }}
+                className="px-2 py-1 rounded-lg surface-card border border-theme text-[10px] font-mono text-theme-secondary hover:text-theme-primary shrink-0 cursor-pointer"
+                title="Reset Take-Profit to default 40%"
+              >
+                Reset 40%
+              </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums pt-1.5 border-t border-emerald-500/20">
+            {/* Take-Profit Presets + Custom Toggle */}
+            <div className="grid grid-cols-6 gap-1 font-mono text-[11px]">
+              {[20, 30, 40, 50, 60].map((pct) => {
+                const active = !showCustomTp && Math.abs(activeTakeProfitPercent - pct) < 0.01;
+                return (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => {
+                      setShowCustomTp(false);
+                      applyTakeProfitTarget(pct);
+                    }}
+                    className={`min-h-[34px] py-1 rounded-lg font-bold transition-all border cursor-pointer tabular-nums ${
+                      active
+                        ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-sm'
+                        : 'surface-card text-theme-secondary hover:text-theme-primary border-theme'
+                    }`}
+                  >
+                    +{pct}%
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCustomTp((v) => !v);
+                  setTpInput(String(activeTakeProfitPercent));
+                  setTpError(null);
+                }}
+                className={`min-h-[34px] py-1 rounded-lg font-bold transition-all border cursor-pointer ${
+                  showCustomTp || ![20, 30, 40, 50, 60].includes(activeTakeProfitPercent)
+                    ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
+                    : 'surface-card text-theme-secondary hover:text-theme-primary border-theme'
+                }`}
+              >
+                Custom
+              </button>
+            </div>
+
+            {showCustomTp && (
+              <div className="flex items-center gap-1.5 font-mono text-xs">
+                <input
+                  type="number"
+                  min={minTpPercent}
+                  max={maxTpPercent}
+                  step="1"
+                  value={tpInput}
+                  onChange={(e) => {
+                    setTpInput(e.target.value);
+                    setTpError(null);
+                  }}
+                  aria-label="Custom take profit percentage"
+                  className="flex-1 min-h-[36px] surface-card border border-theme focus:border-cyan-500 rounded-lg px-2.5 py-1 text-theme-primary font-bold tabular-nums outline-none"
+                  placeholder={`${minTpPercent}-${maxTpPercent}%`}
+                />
+                <button
+                  type="button"
+                  onClick={() => applyTakeProfitTarget(Number(tpInput))}
+                  className="min-h-[36px] px-3 py-1 rounded-lg bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 transition-colors cursor-pointer"
+                >
+                  Apply
+                </button>
+              </div>
+            )}
+
+            {tpError && (
+              <div className="text-[10px] font-mono text-rose-300 bg-rose-500/10 border border-rose-500/30 px-2 py-1 rounded-lg">
+                {tpError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums pt-1 border-t border-emerald-500/20">
               <div className="surface-card px-2.5 py-1.5 rounded-lg border border-theme flex flex-col">
-                <span className="text-[10px] text-theme-muted">+40% Net Profit Target</span>
+                <span className="text-[10px] text-theme-muted">+{activeTakeProfitPercent}% Target Profit</span>
                 <span className="text-emerald-400 font-bold">
                   {formatSignedMoney(targetProfitAmount, currency)}
                 </span>
               </div>
               <div className="surface-card px-2.5 py-1.5 rounded-lg border border-theme flex flex-col">
-                <span className="text-[10px] text-theme-muted">Min Auto-Sale (1.40x)</span>
+                <span className="text-[10px] text-theme-muted">
+                  Min Auto-Sale ({(1 + activeTakeProfitPercent / 100).toFixed(2)}x)
+                </span>
                 <span className="text-cyan-400 font-bold">
                   {formatMoney(minimumSaleValue, currency)}
                 </span>
               </div>
+            </div>
+
+            {/* Profit Trailing Quick Status & Toggle */}
+            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-emerald-500/20 text-[11px] font-mono">
+              <div className="min-w-0">
+                <div className="font-bold text-theme-primary flex items-center gap-1.5">
+                  <span>Profit Trailing</span>
+                  <span className={profitTrailingEnabled ? 'text-emerald-400' : 'text-theme-muted'}>
+                    {profitTrailingEnabled ? '· ON' : '· OFF'}
+                  </span>
+                </div>
+                <div className="text-[10px] text-theme-secondary truncate tabular-nums">
+                  {profitTrailingEnabled
+                    ? `Arms +${trailingActivationPct}% · Trail ${trailingDistancePct}% · Floor ≥+${minLockedPct}%`
+                    : 'Disabled — only Take-Profit auto-sells'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !profitTrailingEnabled;
+                  updateEarlyExit({ profitTrailingEnabled: next });
+                  triggerHaptic('selection');
+                  sound.play('toggle');
+                }}
+                className={`min-h-[32px] px-2.5 py-1 rounded-lg border font-bold text-[10px] cursor-pointer shrink-0 transition-all ${
+                  profitTrailingEnabled
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 hover:bg-emerald-500/30'
+                    : 'surface-card text-theme-muted border-theme hover:text-theme-primary'
+                }`}
+              >
+                {profitTrailingEnabled ? 'TRAILING ON' : 'TRAILING OFF'}
+              </button>
             </div>
           </div>
 

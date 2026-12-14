@@ -317,7 +317,12 @@ export interface TrailingStopConfig {
   profitLockSecuredPercent?: number;   // portion secured into balance
 }
 
-export type StrictSellReason = 'TARGET_40_PERCENT' | 'MANUAL' | 'BROKER_EXPIRY';
+export type StrictSellReason =
+  | 'TAKE_PROFIT_TARGET'
+  | 'TRAILING_PROFIT'
+  | 'TARGET_40_PERCENT'
+  | 'MANUAL'
+  | 'BROKER_EXPIRY';
 
 export type TargetSellLifecycleState =
   | 'MONITORING'
@@ -386,6 +391,7 @@ export interface TradeRecord {
   exitReason?: string;
   holdMs?: number;
   takeProfitEnabled?: boolean;
+  takeProfitPercent?: number;
   takeProfitAmount?: number;
   trailingStopEnabled?: boolean;
   trailingStopDistanceType?: 'ATR' | 'PERCENT' | 'POINTS';
@@ -396,6 +402,14 @@ export interface TradeRecord {
   initialStopPrice?: number;
   lockedInProfit?: number;
   peakProfit?: number;
+  peakProfitPercent?: number;
+  profitTrailingEnabled?: boolean;
+  trailingActivated?: boolean;
+  currentTrailingFloor?: number;
+  currentTrailingFloorPercent?: number;
+  trailingActivatedAt?: number;
+  trailingTriggeredAt?: number;
+  trailingPolicyVersion?: string;
   // Profit Lock Automation (legacy read compatibility)
   profitLockEnabled?: boolean;
   profitLockThresholdPercent?: number;
@@ -796,7 +810,9 @@ export interface ExecutionRequest {
   aiPrediction?: AIPredictionResult | null;
   indicators?: Partial<TechnicalIndicators>;
   takeProfitEnabled?: boolean;
+  takeProfitPercent?: number;
   takeProfitAmount?: number;
+  profitTrailingEnabled?: boolean;
   targetPrice?: number;
   stopPrice?: number;
 }
@@ -821,18 +837,26 @@ export interface EarlyExitPolicyConfig {
   enabled: boolean;
   autoExecute: boolean;
   profitTargetEnabled: boolean;
-  profitTargetPercent: number; // % of stake, e.g. 55
+  profitTargetPercent: number; // legacy alias kept synchronized with takeProfitPercent
+  takeProfitPercent: number; // % of stake, e.g. 40
+  minTakeProfitPercent?: number; // governance lower bound, default 5
+  maxTakeProfitPercent?: number; // governance upper bound, default 500
+  profitTrailingEnabled: boolean; // default true
+  trailingActivationPercent: number; // % net profit required before trailing arms, default 15
+  trailingDistancePercent: number; // pullback % from peak profit, default 10
+  minimumLockedProfitPercent: number; // minimum % floor once armed (>0), default 5
+  trailingPolicyVersion: string; // e.g. 'v1.0' for migration & auditing
   profitProtectionEnabled: boolean;
-  profitLockTriggerPercent: number; // peak % return before drawdown protection arms, e.g. 35
-  profitProtectionDrawdownPercent: number; // allowable drop from peak % return, e.g. 40% of peak
+  profitLockTriggerPercent: number;
+  profitProtectionDrawdownPercent: number;
   trailingStopEnabled: boolean;
   reversalExitEnabled: boolean;
-  reversalConfidenceThreshold: number; // 0-100, e.g. 72
+  reversalConfidenceThreshold: number;
   signalDeteriorationEnabled: boolean;
   maxLossExitEnabled: boolean;
-  maxLossPercent: number; // % of stake lost allowed before early cut if valid to sell, e.g. 45
+  maxLossPercent: number;
   timeDecayExitEnabled: boolean;
-  minRemainingSeconds: number; // don't force time-decay exit inside final Ns unless danger
+  minRemainingSeconds: number;
   strategyOverrides?: Record<string, Partial<EarlyExitPolicyConfig>>;
 }
 
@@ -990,6 +1014,17 @@ export interface SessionStateSnapshot {
     requestedDurationUnit?: DurationUnit;
     chartTimeframeSeconds?: number;
     brokerConfirmedExpiryMs?: number;
+    takeProfitPercent?: number;
+    targetProfitAmount?: number;
+    minimumSaleValue?: number;
+    profitTrailingEnabled?: boolean;
+    trailingActivated?: boolean;
+    peakProfit?: number;
+    peakProfitPercent?: number;
+    currentTrailingFloor?: number;
+    currentTrailingFloorPercent?: number;
+    trailingActivatedAt?: number;
+    trailingPolicyVersion?: string;
   }>;
   pendingIntentIds: string[];
   interruptedCleanly: boolean;
@@ -1262,6 +1297,119 @@ export interface ASIRESnapshot {
   };
 }
 
+// ── Strategy Workspace (strategies.md -> SBAgent Validation -> sbagent.md) Types ──
 
+export type StrategyTypeCategory =
+  | 'trend_following'
+  | 'mean_reversion'
+  | 'breakout'
+  | 'volatility_adaptive'
+  | 'momentum'
+  | 'multi_timeframe'
+  | 'candle_price_action'
+  | 'regime_specific'
+  | 'risk_entry_filter'
+  | 'take_profit_trailing';
 
+export type StrategyWorkspaceStatus =
+  | 'PENDING'
+  | 'ANALYZING'
+  | 'VALIDATED'
+  | 'REJECTED'
+  | 'NEEDS_REVISION'
+  | 'SHADOW_TEST'
+  | 'APPROVED';
 
+export interface StrategyParsedSpec {
+  id: string;
+  name: string;
+  version: string;
+  category: StrategyTypeCategory;
+  description: string;
+  targetSymbols: string[];
+  indicators: string[];
+  preferredDurationMinutes: number[];
+  entryConditions: string[];
+  exitConditions: string[];
+  riskNotes: string[];
+  rawMarkdown: string;
+}
+
+export interface StrategyValidationCheck {
+  code: string;
+  label: string;
+  status: 'PASS' | 'WARN' | 'FAIL';
+  detail: string;
+}
+
+export interface StrategyAuthorityViolation {
+  authorityLayer: string;
+  directive: string;
+  reason: string;
+  severity: 'BLOCKING' | 'WARNING';
+}
+
+export interface StrategyConflictItem {
+  id: string;
+  type: 'DUPLICATE' | 'CONFLICTING_RULE' | 'PARAMETER_COLLISION' | 'DURATION_CONFLICT' | 'RISK_COLLISION';
+  existingSection: string;
+  summary: string;
+  resolutionSuggestion: string;
+}
+
+export interface StrategySimulationMetrics {
+  sampleSize: number;
+  baselineSampleSize: number;
+  winRate: number;
+  baselineWinRate: number;
+  winRateDelta: number;
+  expectancy: number;
+  baselineExpectancy: number;
+  profitFactor: number;
+  baselineProfitFactor: number;
+  maxDrawdownPercent: number;
+  baselineMaxDrawdownPercent: number;
+  netProfit: number;
+  statisticallyLimited: boolean;
+  uncertaintyNotice: string;
+  regimeBreakdown: Array<{ regime: string; trades: number; wins: number; winRate: number; netProfit: number }>;
+  symbolBreakdown: Array<{ symbol: string; trades: number; wins: number; winRate: number; netProfit: number }>;
+  evaluatedAt: number;
+}
+
+export interface StrategyDiffHunk {
+  lineNumberBefore: number | null;
+  lineNumberAfter: number | null;
+  type: 'CONTEXT' | 'ADDED' | 'REMOVED';
+  text: string;
+}
+
+export interface StrategyWorkspaceValidationReport {
+  status: StrategyWorkspaceStatus;
+  parsedSpec: StrategyParsedSpec;
+  checks: StrategyValidationCheck[];
+  authorityViolations: StrategyAuthorityViolation[];
+  conflicts: StrategyConflictItem[];
+  revisionsNeeded: string[];
+  summary: string;
+  validatedAt: number;
+}
+
+export interface StrategyVersionHistoryEntry {
+  versionId: string;
+  strategyName: string;
+  strategyVersion: string;
+  category: StrategyTypeCategory;
+  status: StrategyWorkspaceStatus;
+  createdAt: number;
+  updatedAt: number;
+  appliedAt?: number;
+  rolledBackAt?: number;
+  markdownInput: string;
+  sbagentBefore?: string;
+  sbagentAfter?: string;
+  diffPreview?: StrategyDiffHunk[];
+  validationReport?: StrategyWorkspaceValidationReport;
+  simulationMetrics?: StrategySimulationMetrics | null;
+  notes?: string;
+}

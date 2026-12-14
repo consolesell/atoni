@@ -782,7 +782,7 @@ test('J11. Separated persistence preserves requested 45-59m duration, broker exp
 
   assert.equal(sellRes.sold, true);
   assert.equal(sellRes.requestedSellPrice, 2.8);
-  assert.equal(sellRes.sellReason, 'TARGET_40_PERCENT');
+  assert.equal(sellRes.sellReason, 'TAKE_PROFIT_TARGET');
   assert.equal(sellRes.actualSaleTime, saleTs);
   assert.equal(sellRes.actualHoldingMs, 23_000);
   // Original requested duration and broker expiry on openTrade remain completely untouched
@@ -1021,7 +1021,7 @@ test('J16. Target-Only +40% exact thresholds ($1/$5/$10/$20), sub-target hold, a
       },
     });
     assert.equal(hitRes.evaluation.shouldSellNow, true, `Must SELL stake $${stake} at exact $${minSale}`);
-    assert.equal(hitRes.evaluation.policyTriggered, 'TARGET_40_PERCENT');
+    assert.equal(hitRes.evaluation.policyTriggered, 'TAKE_PROFIT_TARGET');
     assert.equal(hitRes.updatedTrade.targetSellState, 'TARGET_REACHED');
   }
 

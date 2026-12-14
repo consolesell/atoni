@@ -8,10 +8,12 @@ import {
   Shuffle,
   Clock,
   ExternalLink,
+  FlaskConical,
 } from 'lucide-react';
-import { BotState } from '../types/trading';
+import { BotState, Candle, TradeRecord } from '../types/trading';
 import { sound } from '../lib/soundEngine';
 import { triggerHaptic } from '../lib/haptics';
+import { StrategyLaboratoryPanel } from './StrategyLaboratoryPanel';
 
 interface SubAgentSettingsViewProps {
   botState: BotState;
@@ -21,6 +23,9 @@ interface SubAgentSettingsViewProps {
   isAutonomousRunning?: boolean;
   onToggleAutonomous?: () => void;
   onOpenFullModal?: () => void;
+  candles?: Candle[];
+  baselineTrades?: TradeRecord[];
+  firebaseUid?: string | null;
 }
 
 const DEFAULT_ROTATION_SYMBOLS = [
@@ -42,6 +47,9 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
   selectedSymbol,
   onSymbolChange,
   onOpenFullModal,
+  candles,
+  baselineTrades = [],
+  firebaseUid,
 }) => {
   const [content, setContent] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
@@ -49,6 +57,7 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
   const [scanning, setScanning] = useState<boolean>(false);
   const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const [workspaceMode, setWorkspaceMode] = useState<'sbagent' | 'strategy_lab'>('sbagent');
 
   const allowedSymbols = botState.allowedRotationSymbols || DEFAULT_ROTATION_SYMBOLS;
   const isAutoRotationEnabled = botState.autonomousSymbolChange ?? true;
@@ -188,6 +197,51 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
           </button>
         )}
       </div>
+
+      {/* Mode Switcher: sbagent.md & ASIRE vs Strategy Laboratory (strategies.md) */}
+      <div className="grid grid-cols-2 gap-1.5 p-1 surface-muted rounded-xl border border-theme">
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('selection');
+            setWorkspaceMode('sbagent');
+          }}
+          className={`min-h-[38px] rounded-lg font-bold text-[11px] flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+            workspaceMode === 'sbagent'
+              ? 'bg-cyan-500 text-slate-950'
+              : 'text-theme-muted hover:text-theme-primary'
+          }`}
+        >
+          <Bot className="w-3.5 h-3.5" />
+          <span>sbagent.md &amp; ASIRE</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('selection');
+            setWorkspaceMode('strategy_lab');
+          }}
+          className={`min-h-[38px] rounded-lg font-bold text-[11px] flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+            workspaceMode === 'strategy_lab'
+              ? 'bg-indigo-500 text-white'
+              : 'text-theme-muted hover:text-theme-primary'
+          }`}
+        >
+          <FlaskConical className="w-3.5 h-3.5" />
+          <span>Strategy Lab (strategies.md)</span>
+        </button>
+      </div>
+
+      {workspaceMode === 'strategy_lab' ? (
+        <StrategyLaboratoryPanel
+          selectedSymbol={selectedSymbol}
+          candles={candles}
+          baselineTrades={baselineTrades}
+          firebaseUid={firebaseUid}
+          onSbagentUpdated={(nextMd) => setContent(nextMd)}
+        />
+      ) : (
+        <>
 
       {/* 1. Autonomous Symbol Rotation Controls */}
       <div className="surface-muted p-4 rounded-xl border border-theme space-y-3">
@@ -394,6 +448,8 @@ export const SubAgentSettingsView: React.FC<SubAgentSettingsViewProps> = ({
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

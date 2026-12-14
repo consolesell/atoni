@@ -4,11 +4,21 @@ import {
   DEFAULT_TERMINAL_SETTINGS,
   DEFAULT_ASIRE_POLICY,
 } from '../types/settings';
-import { ASIREPolicyConfig, DurationGovernancePolicy } from '../types/trading';
+import { ASIREPolicyConfig, DurationGovernancePolicy, EarlyExitPolicyConfig } from '../types/trading';
 import { sound } from '../lib/soundEngine';
 import { voice, AGENT_PERSONAS, AgentVoicePersonaId } from '../lib/voiceEngine';
 import { derivWS } from '../lib/derivWS';
-import { configurationManager, DEFAULT_EARLY_EXIT_POLICY } from '../lib/configurationManager';
+import {
+  configurationManager,
+  DEFAULT_EARLY_EXIT_POLICY,
+  DEFAULT_MIN_LOCKED_PROFIT_PERCENT,
+  DEFAULT_TAKE_PROFIT_PERCENT,
+  DEFAULT_TRAILING_ACTIVATION_PERCENT,
+  DEFAULT_TRAILING_DISTANCE_PERCENT,
+  MAX_TAKE_PROFIT_PERCENT,
+  MIN_TAKE_PROFIT_PERCENT,
+  TRAILING_POLICY_VERSION,
+} from '../lib/configurationManager';
 import {
   DEFAULT_DURATION_GOVERNANCE,
   STRICT_DEFAULT_DURATION_MINUTES,
@@ -29,6 +39,7 @@ interface TerminalSettingsContextType {
   updateGeneral: (updates: Partial<TerminalSettings['general']>) => void;
   updateRisk: (updates: Partial<TerminalSettings['risk']>) => void;
   updateTrailingStop: (updates: Partial<TerminalSettings['trailingStop']>) => void;
+  updateEarlyExit: (updates: Partial<EarlyExitPolicyConfig>) => void;
   updateIndicators: (updates: Partial<TerminalSettings['indicators']>) => void;
   updateAI: (updates: Partial<TerminalSettings['ai']>) => void;
   updateAudio: (updates: Partial<TerminalSettings['audio']>) => void;
@@ -83,6 +94,32 @@ function sanitizeTerminalSettings(raw: TerminalSettings): TerminalSettings {
       ? rawDur
       : STRICT_DEFAULT_DURATION_MINUTES;
 
+  const clamp = (val: number, min: number, max: number) =>
+    Number.isFinite(val) ? Math.min(max, Math.max(min, val)) : min;
+  const incomingExit = raw.earlyExit as Partial<EarlyExitPolicyConfig> | undefined;
+  const minTp = clamp(incomingExit?.minTakeProfitPercent ?? MIN_TAKE_PROFIT_PERCENT, 1, 50);
+  const maxTp = clamp(incomingExit?.maxTakeProfitPercent ?? MAX_TAKE_PROFIT_PERCENT, minTp, 1000);
+  const rawTp = incomingExit?.takeProfitPercent ?? incomingExit?.profitTargetPercent ?? DEFAULT_TAKE_PROFIT_PERCENT;
+  const takeProfitPercent = Number(clamp(Number(rawTp), minTp, maxTp).toFixed(2));
+  const hasModernTrailing = Boolean(incomingExit?.trailingPolicyVersion);
+  const profitTrailingEnabled =
+    hasModernTrailing && typeof incomingExit?.profitTrailingEnabled === 'boolean'
+      ? incomingExit.profitTrailingEnabled
+      : true;
+  const trailingActivationPercent = Number(
+    clamp(incomingExit?.trailingActivationPercent ?? DEFAULT_TRAILING_ACTIVATION_PERCENT, 2, Math.max(2, takeProfitPercent - 1)).toFixed(2)
+  );
+  const trailingDistancePercent = Number(
+    clamp(incomingExit?.trailingDistancePercent ?? DEFAULT_TRAILING_DISTANCE_PERCENT, 1, 100).toFixed(2)
+  );
+  const minimumLockedProfitPercent = Number(
+    clamp(
+      incomingExit?.minimumLockedProfitPercent ?? DEFAULT_MIN_LOCKED_PROFIT_PERCENT,
+      1,
+      Math.max(1, trailingActivationPercent - 0.5)
+    ).toFixed(2)
+  );
+
   return {
     ...raw,
     general: {
@@ -98,17 +135,25 @@ function sanitizeTerminalSettings(raw: TerminalSettings): TerminalSettings {
       ...raw.trailingStop,
       enabled: false,
       profitLockEnabled: false,
-      profitLockThresholdPercent: 40,
+      profitLockThresholdPercent: takeProfitPercent,
       profitLockSecuredPercent: 0,
     },
     earlyExit: {
       ...DEFAULT_EARLY_EXIT_POLICY,
-      enabled: raw.earlyExit?.enabled ?? true,
-      autoExecute: raw.earlyExit?.autoExecute ?? true,
-      profitTargetEnabled: true,
-      profitTargetPercent: 40,
+      enabled: incomingExit?.enabled ?? true,
+      autoExecute: incomingExit?.autoExecute ?? true,
+      profitTargetEnabled: incomingExit?.profitTargetEnabled ?? true,
+      profitTargetPercent: takeProfitPercent,
+      takeProfitPercent,
+      minTakeProfitPercent: minTp,
+      maxTakeProfitPercent: maxTp,
+      profitTrailingEnabled,
+      trailingActivationPercent,
+      trailingDistancePercent,
+      minimumLockedProfitPercent,
+      trailingPolicyVersion: TRAILING_POLICY_VERSION,
       profitProtectionEnabled: false,
-      profitLockTriggerPercent: 40,
+      profitLockTriggerPercent: takeProfitPercent,
       profitProtectionDrawdownPercent: 0,
       trailingStopEnabled: false,
       reversalExitEnabled: false,
@@ -268,6 +313,29 @@ export const TerminalSettingsProvider: React.FC<{ children: React.ReactNode }> =
     );
   }, []);
 
+  const updateEarlyExit = useCallback((updates: Partial<EarlyExitPolicyConfig>) => {
+    setSettings((prev) => {
+      const baseExit = prev.earlyExit || DEFAULT_EARLY_EXIT_POLICY;
+      const nextTakeProfit =
+        typeof updates.takeProfitPercent === 'number'
+          ? updates.takeProfitPercent
+          : typeof updates.profitTargetPercent === 'number'
+          ? updates.profitTargetPercent
+          : baseExit.takeProfitPercent;
+      return sanitizeTerminalSettings({
+        ...prev,
+        earlyExit: {
+          ...baseExit,
+          ...updates,
+          takeProfitPercent: nextTakeProfit,
+          profitTargetPercent: nextTakeProfit,
+          trailingPolicyVersion: updates.trailingPolicyVersion ?? TRAILING_POLICY_VERSION,
+        },
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  }, []);
+
   const updateIndicators = useCallback((updates: Partial<TerminalSettings['indicators']>) => {
     setSettings((prev) => ({
       ...prev,
@@ -397,6 +465,7 @@ export const TerminalSettingsProvider: React.FC<{ children: React.ReactNode }> =
         updateGeneral,
         updateRisk,
         updateTrailingStop,
+        updateEarlyExit,
         updateIndicators,
         updateAI,
         updateAudio,
