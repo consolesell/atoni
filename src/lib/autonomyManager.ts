@@ -7,6 +7,7 @@ import {
 import { auditLogger } from './auditLogger';
 import { SBAgent } from './sbagentAutonomyEngine';
 import { AutonomySessionContext } from '../types/autonomy';
+import { telegramNotificationService } from './telegram/telegramNotificationService';
 
 export interface AutonomyRuntimeSnapshot {
   lifecycle: AutonomyLifecycleState;
@@ -77,12 +78,40 @@ export class AutonomyManager {
   }
 
   public updatePermissions(partial: Partial<AutonomyPermissions>, reason = 'permissions_updated'): void {
+    const prev = { ...this.permissions };
     this.permissions = {
       ...this.permissions,
       ...partial,
     };
     this.lastTransitionReason = reason;
     this.lastUpdatedAt = Date.now();
+    if (this.lifecycle === 'ACTIVE') {
+      const revoked =
+        (prev.allowAutoBot && !this.permissions.allowAutoBot) ||
+        (prev.allowSubagent && !this.permissions.allowSubagent) ||
+        (prev.allowAiTriggers && !this.permissions.allowAiTriggers) ||
+        (prev.allowSymbolRotation && !this.permissions.allowSymbolRotation);
+      const restored =
+        (!prev.allowAutoBot && this.permissions.allowAutoBot) ||
+        (!prev.allowSubagent && this.permissions.allowSubagent) ||
+        (!prev.allowAiTriggers && this.permissions.allowAiTriggers) ||
+        (!prev.allowSymbolRotation && this.permissions.allowSymbolRotation);
+      if (revoked) {
+        telegramNotificationService.notify({
+          eventType: 'AUTONOMY_PERMISSION_REVOKED',
+          category: 'autonomyLifecycle',
+          severity: 'WARNING',
+          reason: `Autonomy permission revoked (${reason})`,
+        });
+      } else if (restored) {
+        telegramNotificationService.notify({
+          eventType: 'AUTONOMY_PERMISSION_RESTORED',
+          category: 'autonomyLifecycle',
+          severity: 'INFO',
+          reason: `Autonomy permission restored (${reason})`,
+        });
+      }
+    }
     this.notify();
   }
 
@@ -135,6 +164,13 @@ export class AutonomyManager {
       agentConsensus: 'AUTHORITY_GRANTED',
     });
     this.notify();
+    telegramNotificationService.notify({
+      eventType: 'AUTONOMY_STARTED',
+      category: 'autonomyLifecycle',
+      severity: 'INFO',
+      symbol: params.sbagentContext?.symbol,
+      reason: `Autonomy ACTIVE (gen=${this.generation}, mode=${this.executionMode}, bot=${this.permissions.allowAutoBot}, subagent=${this.permissions.allowSubagent}).`,
+    });
     return {
       ok: true,
       generation: this.generation,
@@ -156,6 +192,12 @@ export class AutonomyManager {
     this.lastTransitionReason = reason;
     this.lastUpdatedAt = Date.now();
     this.notify();
+    telegramNotificationService.notify({
+      eventType: 'AUTONOMY_PAUSED',
+      category: 'autonomyLifecycle',
+      severity: 'WARNING',
+      reason: `Autonomy paused (${reason}). Open-contract monitoring preserved.`,
+    });
   }
 
   public setError(reason: string): void {
@@ -171,6 +213,12 @@ export class AutonomyManager {
     this.lastTransitionReason = reason;
     this.lastUpdatedAt = Date.now();
     this.notify();
+    telegramNotificationService.notify({
+      eventType: 'UNEXPECTED_EXECUTION_STOP',
+      category: 'riskAlerts',
+      severity: 'CRITICAL',
+      reason,
+    });
   }
 
   /**
@@ -183,6 +231,7 @@ export class AutonomyManager {
    * - Preserves open-contract monitoring & early-selling protection capability
    */
   public stopAll(reason = 'global_stop'): { previousGeneration: number; nextGeneration: number; abortedCount: number } {
+    const previousLifecycle = this.lifecycle;
     const previousGeneration = this.generation;
     this.lifecycle = 'STOPPING';
     this.generation += 1;
@@ -219,6 +268,14 @@ export class AutonomyManager {
     });
 
     this.notify();
+    if (previousLifecycle !== 'OFF') {
+      telegramNotificationService.notify({
+        eventType: 'AUTONOMY_STOPPED',
+        category: 'autonomyLifecycle',
+        severity: reason.includes('circuit') || reason.includes('loss') ? 'CRITICAL' : 'WARNING',
+        reason: `Autonomy stopped (${reason}). ${abortedCount} in-flight request(s) aborted; open-contract protection preserved.`,
+      });
+    }
     return {
       previousGeneration,
       nextGeneration: this.generation,

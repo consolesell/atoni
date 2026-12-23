@@ -63,8 +63,10 @@ export function redactSecrets(input: string): string {
   if (!input) return '';
   return input
     .replace(/(Bearer\s+)[A-Za-z0-9._\-+/=]+/gi, '$1[REDACTED]')
+    .replace(/(https:\/\/api\.telegram\.org\/bot)[^/\s]+/gi, '$1[REDACTED]')
+    .replace(/\b\d{6,15}:[A-Za-z0-9_-]{25,}\b/g, '[REDACTED_TELEGRAM_TOKEN]')
     .replace(/([?&](?:token\d*|otp|code_verifier|access_token|authorize)=)[^&\s]+/gi, '$1[REDACTED]')
-    .replace(/("?(?:access_token|token|code_verifier|authorize|otp)"?\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2');
+    .replace(/("?(?:access_token|token|botToken|telegramBotToken|code_verifier|authorize|otp)"?\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2');
 }
 
 export function parseCookieHeader(cookieHeader?: string): Record<string, string> {

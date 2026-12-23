@@ -26,6 +26,7 @@ import {
   Upload,
   Download,
   Smartphone,
+  Bell,
 } from 'lucide-react';
 import {
   BotState,
@@ -48,6 +49,7 @@ import { SubAgentSettingsView } from './SubAgentSettingsView';
 import { SpatialProcessingMetricsView } from './SpatialProcessingMetricsView';
 import { ThemeSelectorPanel } from './ThemeSelectorPanel';
 import { SymbolPerformanceMatrix } from './SymbolPerformanceMatrix';
+import { TelegramSettingsView } from './TelegramSettingsView';
 import { derivWS } from '../lib/derivWS';
 import { formatMoney, getCurrencySymbol } from '../lib/currency';
 import { triggerHaptic } from '../lib/haptics';
@@ -72,7 +74,9 @@ export type SettingsCategory =
   | 'voice_feedback'
   | 'connectivity_data'
   | 'connection'
-  | 'data';
+  | 'data'
+  | 'integrations'
+  | 'telegram';
 
 type CanonicalCategory =
   | 'overview'
@@ -83,7 +87,8 @@ type CanonicalCategory =
   | 'ai_providers'
   | 'appearance'
   | 'voice_feedback'
-  | 'connectivity_data';
+  | 'connectivity_data'
+  | 'integrations';
 
 interface SettingsDrawerProps {
   isOpen: boolean;
@@ -120,6 +125,7 @@ interface SettingsDrawerProps {
   onTrailingStopConfigChange?: (config: TrailingStopConfig) => void;
   candles?: Candle[];
   firebaseUid?: string | null;
+  onSendTelegramSummaryNow?: () => void;
 }
 
 function resolveCategoryAndTab(cat: SettingsCategory): {
@@ -161,6 +167,9 @@ function resolveCategoryAndTab(cat: SettingsCategory): {
       return { canonical: 'connectivity_data', subTab: 'connection' };
     case 'data':
       return { canonical: 'connectivity_data', subTab: 'data' };
+    case 'integrations':
+    case 'telegram':
+      return { canonical: 'integrations', subTab: 'telegram' };
     default:
       return { canonical: 'overview' };
   }
@@ -285,6 +294,14 @@ const SETTING_SHORTCUTS: SettingShortcut[] = [
     category: 'connectivity_data',
     subTab: 'data',
   },
+  {
+    id: 'telegram-remote-monitoring',
+    label: 'Telegram Remote Monitoring',
+    description: 'Configure Bot API token, Chat ID, alerts, milestones & session digests',
+    keywords: 'telegram bot token chat id remote monitoring notifications alerts summary queue',
+    category: 'integrations',
+    subTab: 'telegram',
+  },
 ];
 
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
@@ -321,6 +338,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onTrailingStopConfigChange: _onTrailingStopConfigChange,
   candles,
   firebaseUid,
+  onSendTelegramSummaryNow,
 }) => {
   const {
     settings,
@@ -461,6 +479,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         description: 'Deriv App ID, live ping telemetry, JSON backup & factory reset',
         icon: Wifi,
         color: 'text-emerald-400 bg-emerald-500/10',
+      },
+      {
+        id: 'integrations',
+        title: 'Integrations & Alerts',
+        description: 'Telegram Remote Monitoring, Bot API vault & real-time trade digests',
+        icon: Bell,
+        color: 'text-sky-400 bg-sky-500/10',
       },
     ],
     []
@@ -614,7 +639,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 className="min-h-[44px] px-2.5 -ml-1 text-theme-secondary hover:text-theme-primary rounded-xl surface-muted border border-theme flex items-center gap-1.5 text-xs font-mono font-bold cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4 shrink-0" />
-                <span>All 8 Categories</span>
+                <span>All 9 Categories</span>
               </button>
             ) : (
               <div className="flex items-center gap-2.5 min-w-0">
@@ -626,7 +651,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     Terminal Configuration Hub
                   </h2>
                   <span className="text-[11px] text-theme-muted font-mono block truncate">
-                    8 organized categories · synced across workspace
+                    9 organized categories · synced across workspace
                   </span>
                 </div>
               </div>
@@ -2322,6 +2347,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {/* 9. INTEGRATIONS & ALERTS (Telegram Remote Monitoring) */}
+          {activeCategory === 'integrations' && (
+            <TelegramSettingsView onSendSummaryNow={onSendTelegramSummaryNow} />
           )}
         </div>
 

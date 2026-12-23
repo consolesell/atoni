@@ -41,6 +41,7 @@ import {
 } from '../lib/strategyWorkspaceEngine';
 import { sound } from '../lib/soundEngine';
 import { triggerHaptic } from '../lib/haptics';
+import { telegramNotificationService } from '../lib/telegram/telegramNotificationService';
 
 interface StrategyLaboratoryPanelProps {
   selectedSymbol?: string;
@@ -245,12 +246,36 @@ export const StrategyLaboratoryPanel: React.FC<StrategyLaboratoryPanelProps> = (
     if (report.status === 'REJECTED') {
       sound.play('alert');
       setFeedbackBanner({ tone: 'error', text: report.summary });
+      telegramNotificationService.notify({
+        eventType: 'STRATEGY_REJECTED',
+        category: 'strategyEvolution',
+        severity: 'WARNING',
+        strategyName: report.parsedSpec.name,
+        strategyVersion: report.parsedSpec.version,
+        reason: report.summary,
+      });
     } else if (report.status === 'NEEDS_REVISION') {
       sound.play('alert');
       setFeedbackBanner({ tone: 'info', text: report.summary });
+      telegramNotificationService.notify({
+        eventType: 'STRATEGY_REJECTED',
+        category: 'strategyEvolution',
+        severity: 'INFO',
+        strategyName: report.parsedSpec.name,
+        strategyVersion: report.parsedSpec.version,
+        reason: report.summary,
+      });
     } else {
       sound.play('strategy_update');
       setFeedbackBanner({ tone: 'success', text: report.summary });
+      telegramNotificationService.notify({
+        eventType: 'STRATEGY_ACCEPTED',
+        category: 'strategyEvolution',
+        severity: 'SUCCESS',
+        strategyName: report.parsedSpec.name,
+        strategyVersion: report.parsedSpec.version,
+        reason: report.summary,
+      });
     }
     setBusyAction(null);
   };
@@ -389,6 +414,17 @@ export const StrategyLaboratoryPanel: React.FC<StrategyLaboratoryPanelProps> = (
         tone: 'success',
         text: `"${validationReport.parsedSpec.name}" applied safely to sbagent.md with backup snapshot.`,
       });
+      telegramNotificationService.notify({
+        eventType: 'STRATEGY_SWITCHED',
+        category: 'strategyEvolution',
+        severity: 'SUCCESS',
+        strategyName: validationReport.parsedSpec.name,
+        strategyVersion: validationReport.parsedSpec.version,
+        reason: 'Operator confirmed safe patch to sbagent.md.',
+        metricsSummary: simulationMetrics
+          ? `Shadow n=${simulationMetrics.sampleSize} · WR ${simulationMetrics.winRate}% · PF ${simulationMetrics.profitFactor}`
+          : undefined,
+      });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Network error applying strategy.';
       setFeedbackBanner({ tone: 'error', text: msg });
@@ -422,6 +458,13 @@ export const StrategyLaboratoryPanel: React.FC<StrategyLaboratoryPanelProps> = (
       onSbagentUpdated?.(data.sbagentMd);
       sound.play('strategy_update');
       setFeedbackBanner({ tone: 'success', text: data.message || 'Rolled back sbagent.md safely.' });
+      telegramNotificationService.notify({
+        eventType: 'STRATEGY_DISABLED_OR_ROLLED_BACK',
+        category: 'strategyEvolution',
+        severity: 'WARNING',
+        strategyVersion: versionId || 'previous_backup',
+        reason: data.message || 'Rolled back sbagent.md to previous snapshot.',
+      });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Rollback error.';
       setFeedbackBanner({ tone: 'error', text: msg });

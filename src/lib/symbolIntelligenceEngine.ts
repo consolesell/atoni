@@ -41,6 +41,7 @@ import { memoryManager, MemoryManager } from './memoryManager';
 import { sanitizeForPersistence } from './securitySanitizer';
 import { sessionManager } from './sessionManager';
 import { analyzeMarketStability } from './strategicFiltering';
+import { telegramNotificationService } from './telegram/telegramNotificationService';
 
 const LEARNING_STORAGE_KEY = 'sbatomic_asire_learning_v1';
 const QUARANTINE_STORAGE_KEY = 'sbatomic_asire_quarantine_v1';
@@ -460,6 +461,15 @@ export class SymbolIntelligenceEngine {
         action: 'ASIRE_TRANSITION_ABORTED',
         reason: `Pending ASIRE rotation to ${prevTarget || 'unknown'} aborted (${reason}); remaining on ${this.activeSymbol}.`,
       });
+      telegramNotificationService.notify({
+        eventType: 'ROTATION_TARGET_ABANDONED',
+        category: 'symbolRotation',
+        severity: 'WARNING',
+        symbol: prevTarget || this.activeSymbol,
+        previousSymbol: this.activeSymbol,
+        newSymbol: prevTarget || undefined,
+        reason: `Pending ASIRE rotation aborted (${reason}); remaining on ${this.activeSymbol}.`,
+      });
       this.notify();
     }
   }
@@ -514,6 +524,13 @@ export class SymbolIntelligenceEngine {
         symbol,
         action: 'ASIRE_SYMBOL_QUARANTINED',
         reason: `Symbol ${symbol} quarantined after ${nextCount} failures (${reason}). Recovering after ${Math.round(policy.quarantineDurationMs / 1000)}s.`,
+      });
+      telegramNotificationService.notify({
+        eventType: 'SYMBOL_QUARANTINED',
+        category: 'symbolRotation',
+        severity: 'WARNING',
+        symbol,
+        reason: `${symbol} quarantined after ${nextCount} consecutive failures (${reason}).`,
       });
     }
     this.notify();

@@ -5,12 +5,14 @@
  */
 
 const SECRET_KEY_PATTERN =
-  /^(token|pat|api_?token|oauth_?token|access_?token|refresh_?token|session_?token|deriv_?api_?token|api_?key|apikey|gemini_?api_?keys?|secret|client_?secret|password|authorization|auth_?header|bearer|private_?key|credential|credentials)$/i;
+  /^(token|pat|api_?token|bot_?token|telegram_?bot_?token|telegram_?token|oauth_?token|access_?token|refresh_?token|session_?token|deriv_?api_?token|api_?key|apikey|gemini_?api_?keys?|secret|client_?secret|password|authorization|auth_?header|bearer|private_?key|credential|credentials)$/i;
 
 const SECRET_VALUE_PATTERNS = [
   /AIza[0-9A-Za-z\-_]{20,}/g,
   /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
   /sk-[A-Za-z0-9]{20,}/g,
+  /https:\/\/api\.telegram\.org\/bot[^/\s]+/gi,
+  /\b\d{6,15}:[A-Za-z0-9_-]{25,}\b/g,
 ];
 
 export function redactStringSecrets(input: string): string {

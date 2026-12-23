@@ -15,6 +15,7 @@ import {
   isWinningTrade,
   normalizeContractId,
 } from './contractLifecycle';
+import { telegramNotificationService } from './telegram/telegramNotificationService';
 
 const STORAGE_KEY = 'sbatomic_strategy_evolution_v1';
 
@@ -361,6 +362,17 @@ export class StrategyEvolutionManager {
 
     this.persist();
     this.notify();
+
+    if (m.tradesCount === 10 || m.tradesCount === 25 || m.tradesCount === 50 || m.tradesCount === 100) {
+      telegramNotificationService.notify({
+        eventType: 'STRATEGY_PERFORMANCE_MILESTONE',
+        category: 'strategyEvolution',
+        severity: m.netProfit >= 0 ? 'SUCCESS' : 'WARNING',
+        strategyVersion: target.version,
+        metricsSummary: `${m.tradesCount} trades · WR ${(m.winRate * 100).toFixed(1)}% · PF ${m.profitFactor.toFixed(2)} · Net ${m.netProfit >= 0 ? '+' : ''}$${m.netProfit.toFixed(2)}`,
+      });
+    }
+
     return { rollbackTriggered, rollbackReason };
   }
 
@@ -613,6 +625,17 @@ export class StrategyEvolutionManager {
     } else {
       this.persist();
       this.notify();
+      telegramNotificationService.notify({
+        eventType: proposal.riskCheckPassed ? 'STRATEGY_ACCEPTED' : 'STRATEGY_REJECTED',
+        category: 'strategyEvolution',
+        severity: proposal.riskCheckPassed ? 'INFO' : 'WARNING',
+        strategyVersion: proposal.candidateVersion,
+        previousStrategyVersion: proposal.baseVersion,
+        reason: proposal.riskCheckPassed
+          ? proposal.rationale
+          : proposal.riskRejectionReasons.join('; '),
+        metricsSummary: `Expected PF ${proposal.expectedProfitFactor.toFixed(2)} · Max DD ${proposal.simulatedMaxDrawdownPercent.toFixed(1)}%`,
+      });
     }
 
     return proposal;
@@ -690,6 +713,15 @@ export class StrategyEvolutionManager {
     this.state.activeVersion = newVersion.version;
     this.persist();
     this.notify();
+    telegramNotificationService.notify({
+      eventType: 'STRATEGY_SWITCHED',
+      category: 'strategyEvolution',
+      severity: 'SUCCESS',
+      strategyVersion: newVersion.version,
+      previousStrategyVersion: currentActive.version,
+      reason: proposal.rationale,
+      metricsSummary: `Expected PF ${proposal.expectedProfitFactor.toFixed(2)} · WR delta ${proposal.expectedWinRateDelta >= 0 ? '+' : ''}${proposal.expectedWinRateDelta}%`,
+    });
     return { ok: true, version: newVersion };
   }
 
@@ -713,6 +745,14 @@ export class StrategyEvolutionManager {
 
     this.persist();
     this.notify();
+    telegramNotificationService.notify({
+      eventType: 'STRATEGY_DISABLED_OR_ROLLED_BACK',
+      category: 'strategyEvolution',
+      severity: 'WARNING',
+      strategyVersion: parent.version,
+      previousStrategyVersion: current.version,
+      reason,
+    });
     return { ok: true, activeVersion: parent.version };
   }
 

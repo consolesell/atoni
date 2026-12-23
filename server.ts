@@ -9,6 +9,10 @@ import {
   parseCookieHeader,
   redactSecrets,
 } from "./serverDerivOAuth.ts";
+import {
+  scrubTelegramError,
+  serverTelegramGateway,
+} from "./serverTelegramService.ts";
 
 dotenv.config();
 
@@ -2339,6 +2343,165 @@ app.post("/api/deriv/accounts/:accountId/otp", async (req, res) => {
     return res.status(500).json({
       success: false,
       error: redactSecrets(err?.message || "Failed requesting OTP WebSocket URL."),
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// Telegram Remote Trading Intelligence Endpoints (Server-Side Secrets Only)
+// -------------------------------------------------------------
+
+app.get("/api/telegram/config", (_req, res) => {
+  return res.json({
+    success: true,
+    config: serverTelegramGateway.getPublicConfig(),
+  });
+});
+
+app.post("/api/telegram/config", (req, res) => {
+  try {
+    const body = req.body || {};
+    const config = serverTelegramGateway.saveConfig({
+      enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+      botToken: typeof body.botToken === "string" ? body.botToken : undefined,
+      chatId: typeof body.chatId === "string" ? body.chatId : undefined,
+      destinationLabel:
+        typeof body.destinationLabel === "string" ? body.destinationLabel : undefined,
+    });
+    return res.json({ success: true, config });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: scrubTelegramError(err),
+    });
+  }
+});
+
+app.delete("/api/telegram/config", (_req, res) => {
+  const config = serverTelegramGateway.disconnect();
+  return res.json({ success: true, config });
+});
+
+app.post("/api/telegram/test-connection", async (req, res) => {
+  try {
+    const overrideToken =
+      typeof req.body?.botToken === "string" && req.body.botToken.trim()
+        ? req.body.botToken.trim()
+        : undefined;
+    const result = await serverTelegramGateway.testConnection(overrideToken);
+    return res.status(result.ok ? 200 : 400).json({
+      success: result.ok,
+      botUsername: result.botUsername ?? null,
+      botFirstName: result.botFirstName ?? null,
+      error: result.error,
+      config: result.config,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: scrubTelegramError(err),
+      config: serverTelegramGateway.getPublicConfig(),
+    });
+  }
+});
+
+app.post("/api/telegram/verify-chat", async (req, res) => {
+  try {
+    const botToken =
+      typeof req.body?.botToken === "string" && req.body.botToken.trim()
+        ? req.body.botToken.trim()
+        : undefined;
+    const chatId =
+      typeof req.body?.chatId === "string" && req.body.chatId.trim()
+        ? req.body.chatId.trim()
+        : undefined;
+    const result = await serverTelegramGateway.verifyChat({ botToken, chatId });
+    return res.status(result.ok ? 200 : 400).json({
+      success: result.ok,
+      chatId: result.chatId,
+      title: result.title ?? null,
+      type: result.type ?? null,
+      error: result.error,
+      config: result.config,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: scrubTelegramError(err),
+      config: serverTelegramGateway.getPublicConfig(),
+    });
+  }
+});
+
+app.post("/api/telegram/send-test", async (req, res) => {
+  try {
+    const botToken =
+      typeof req.body?.botToken === "string" && req.body.botToken.trim()
+        ? req.body.botToken.trim()
+        : undefined;
+    const chatId =
+      typeof req.body?.chatId === "string" && req.body.chatId.trim()
+        ? req.body.chatId.trim()
+        : undefined;
+    const nowStr = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
+    const sampleHtml = [
+      "🔵 <b>SBAtomic 4.1 | TEST NOTIFICATION</b>",
+      "",
+      "Telegram Remote Trading Intelligence channel verified.",
+      `<b>Time:</b> <code>${nowStr}</code>`,
+      "<b>Capabilities:</b> Confirmations, Profit Milestones, Trailing Locks, Early Exits, Settlements &amp; Health Alerts",
+    ].join("\n");
+
+    const sendRes = await serverTelegramGateway.sendMessage({
+      html: sampleHtml,
+      botToken,
+      chatId,
+      bypassEnabledCheck: true,
+    });
+    return res.status(sendRes.ok ? 200 : sendRes.statusCode || 400).json({
+      success: sendRes.ok,
+      ...sendRes,
+      config: serverTelegramGateway.getPublicConfig(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      ok: false,
+      error: scrubTelegramError(err),
+      config: serverTelegramGateway.getPublicConfig(),
+    });
+  }
+});
+
+app.post("/api/telegram/send", async (req, res) => {
+  try {
+    const html = typeof req.body?.html === "string" ? req.body.html : "";
+    const chatId =
+      typeof req.body?.chatId === "string" && req.body.chatId.trim()
+        ? req.body.chatId.trim()
+        : undefined;
+    if (!html.trim()) {
+      return res.status(400).json({
+        success: false,
+        ok: false,
+        error: "Notification HTML payload is required.",
+      });
+    }
+    const sendRes = await serverTelegramGateway.sendMessage({
+      html,
+      chatId,
+    });
+    return res.status(sendRes.ok ? 200 : sendRes.statusCode || 502).json({
+      success: sendRes.ok,
+      ...sendRes,
+      config: serverTelegramGateway.getPublicConfig(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      ok: false,
+      error: scrubTelegramError(err),
+      config: serverTelegramGateway.getPublicConfig(),
     });
   }
 });

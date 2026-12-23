@@ -37,6 +37,7 @@ import { balanceManager as defaultBalanceManager } from './balanceManager';
 import { isOpenTrade, normalizeContractId } from './contractLifecycle';
 import { intelligenceManager as defaultIntelligenceManager } from './intelligenceManager';
 import { symbolIntelligenceEngine as defaultSymbolIntelligenceEngine } from './symbolIntelligenceEngine';
+import { telegramNotificationService } from './telegram/telegramNotificationService';
 
 export interface ExecutionBrokerAdapter {
   getConnectionState: () => ConnectionState;
@@ -484,6 +485,43 @@ export class ExecutionController {
         this.reconciler.markIntentFailed(intentId);
         const reason = preReadiness.blockers.join(' | ');
         this.recordEvent('PURCHASE', request.source, request.symbol, 'BLOCKED', reason, undefined, undefined, request.stake);
+        if (/insufficient|balance/i.test(reason)) {
+          telegramNotificationService.notify({
+            eventType: 'INSUFFICIENT_BALANCE_ALERT',
+            category: 'riskAlerts',
+            severity: 'CRITICAL',
+            symbol: request.symbol,
+            accountMode: authSession.accountType === 'real' ? 'REAL' : 'DEMO',
+            accountId: selectedAccountId || authSession.loginid,
+            currency: balanceSnapshot.currency,
+            stake: request.stake,
+            reason,
+          });
+        } else if (/stake|sizing|maxStakePercent|minStake|exposure/i.test(reason)) {
+          telegramNotificationService.notify({
+            eventType: 'STAKE_SIZING_REJECTED',
+            category: 'riskAlerts',
+            severity: 'WARNING',
+            symbol: request.symbol,
+            accountMode: authSession.accountType === 'real' ? 'REAL' : 'DEMO',
+            accountId: selectedAccountId || authSession.loginid,
+            currency: balanceSnapshot.currency,
+            stake: request.stake,
+            reason,
+          });
+        } else if (request.source !== 'MANUAL' || authSession.isAuthorized) {
+          telegramNotificationService.notify({
+            eventType: 'PURCHASE_REJECTED_ALERT',
+            category: 'riskAlerts',
+            severity: 'WARNING',
+            symbol: request.symbol,
+            accountMode: authSession.accountType === 'real' ? 'REAL' : 'DEMO',
+            accountId: selectedAccountId || authSession.loginid,
+            currency: balanceSnapshot.currency,
+            stake: request.stake,
+            reason,
+          });
+        }
         return {
           executed: false,
           status: 'BLOCKED',
@@ -822,6 +860,14 @@ export class ExecutionController {
           undefined,
           request.stake
         );
+        telegramNotificationService.notify({
+          eventType: 'RECONCILIATION_PENDING_ALERT',
+          category: 'connectivityHealth',
+          severity: 'WARNING',
+          symbol: request.symbol,
+          stake: request.stake,
+          reason: `Purchase timed out (${msg}) and entered broker reconciliation.`,
+        });
         return {
           executed: false,
           status: 'RECONCILIATION_PENDING',
@@ -834,6 +880,14 @@ export class ExecutionController {
 
       this.reconciler.markIntentFailed(intentId);
       this.recordEvent('PURCHASE', request.source, request.symbol, 'FAILED', msg, undefined, undefined, request.stake);
+      telegramNotificationService.notify({
+        eventType: 'PURCHASE_REJECTED_ALERT',
+        category: 'riskAlerts',
+        severity: 'CRITICAL',
+        symbol: request.symbol,
+        stake: request.stake,
+        reason: msg,
+      });
       return {
         executed: false,
         status: 'FAILED',

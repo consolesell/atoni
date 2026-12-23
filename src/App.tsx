@@ -91,6 +91,7 @@ import { evaluateSniperConfluence } from './lib/sniperEngine';
 import { AgenticMartingaleState } from './types/trading';
 import { calculateDerivRealtimePnL } from './lib/derivPnL';
 import { useConfigStore } from './features/config/configStore';
+import { telegramNotificationService } from './lib/telegram/telegramNotificationService';
 
 // Components
 import { Navbar } from './components/Navbar';
@@ -558,6 +559,15 @@ export default function App() {
   const scanBatchCursorRef = useRef<number>(0);
   const scanCycleCountRef = useRef<number>(0);
   const hydratedScopeRef = useRef<string | null>(null);
+  const balanceRef = useRef<number>(balance);
+  const currencyRef = useRef<string>(currency);
+  const strategyVersionRef = useRef<string>(strategyState.activeVersion);
+  const sessionStartedAtRef = useRef<number>(Date.now());
+  const wasDerivOnlineRef = useRef<boolean>(false);
+  const wasAuthorizedRef = useRef<boolean>(false);
+  const sessionStartedNotifiedRef = useRef<boolean>(false);
+  const holdBlocksCountRef = useRef<number>(0);
+  const lastFirebaseErrorNotifiedRef = useRef<string | null>(null);
 
   // Keep refs synchronized for async/WS callbacks
   useEffect(() => {
@@ -672,6 +682,18 @@ export default function App() {
   }, [coreRiskMetrics]);
 
   useEffect(() => {
+    balanceRef.current = balance;
+  }, [balance]);
+
+  useEffect(() => {
+    currencyRef.current = currency;
+  }, [currency]);
+
+  useEffect(() => {
+    strategyVersionRef.current = strategyState.activeVersion;
+  }, [strategyState.activeVersion]);
+
+  useEffect(() => {
     executionController.setPortfolioProvider({
       getOpenTrades: () => openTradesRef.current,
       getDailyLoss: () => botStateRef.current.currentDailyLoss ?? 0,
@@ -679,6 +701,107 @@ export default function App() {
       getConsecutiveLosses: () => botStateRef.current.consecutiveLosses ?? 0,
       getDailyTradesCount: () => botStateRef.current.dailyTradeCount ?? 0,
     });
+  }, []);
+
+  // Telegram Remote Monitoring: Register session summary provider, seed existing history, monitor health & lifecycle
+  useEffect(() => {
+    telegramNotificationService.markRecoveredContractsSeen(closedTradesRef.current, true);
+    telegramNotificationService.markRecoveredContractsSeen(openTradesRef.current, false);
+    telegramNotificationService.registerSessionSummaryProvider(() => ({
+      sessionId: sessionManager.getSessionId() || 'local_session',
+      accountMode: isLiveModeRef.current ? 'REAL' : 'DEMO',
+      accountId: loginidRef.current,
+      currency: currencyRef.current,
+      activeSymbol: selectedSymbolRef.current,
+      activeStrategyVersion: strategyVersionRef.current,
+      startedAt: sessionStartedAtRef.current,
+      closedTrades: closedTradesRef.current,
+      openTrades: openTradesRef.current,
+      maxDrawdownPercent: coreRiskMetricsRef.current.maxDrawdownPercent,
+      currentBalance: balanceRef.current,
+      rotationsCount: symbolIntelligenceEngine.getSnapshot().rotationsThisSession || 0,
+      holdBlocksCount: holdBlocksCountRef.current,
+    }));
+
+    void telegramNotificationService
+      .refreshServerConfig()
+      .then(() => {
+        if (!sessionStartedNotifiedRef.current) {
+          sessionStartedNotifiedRef.current = true;
+          telegramNotificationService.emitSessionSummary('SESSION_STARTED', 'Trading terminal initialized');
+        }
+      })
+      .catch(() => {});
+
+    const unsubFirebase = firebaseSyncManager.subscribe((syncSnap) => {
+      if (
+        syncSnap.status === 'SYNC_FAILED' &&
+        syncSnap.lastError &&
+        syncSnap.lastError !== lastFirebaseErrorNotifiedRef.current
+      ) {
+        lastFirebaseErrorNotifiedRef.current = syncSnap.lastError;
+        telegramNotificationService.notify({
+          eventType: 'FIREBASE_SYNC_FAILED',
+          category: 'connectivityHealth',
+          severity: 'WARNING',
+          symbol: selectedSymbolRef.current,
+          reason: syncSnap.lastError,
+        });
+      }
+    });
+
+    const healthInterval = setInterval(() => {
+      const now = Date.now();
+      if (
+        derivWS.isConnected() &&
+        lastActiveTickReceiptRef.current > 0 &&
+        now - lastActiveTickReceiptRef.current > 60_000
+      ) {
+        telegramNotificationService.notify({
+          eventType: 'STALE_MARKET_FEED',
+          category: 'connectivityHealth',
+          severity: 'WARNING',
+          symbol: selectedSymbolRef.current,
+          reason: `No live tick received for ${Math.round((now - lastActiveTickReceiptRef.current) / 1000)}s.`,
+        });
+      }
+
+      const b = botStateRef.current;
+      const loss = b.currentDailyLoss ?? 0;
+      if (b.maxDailyLoss > 0 && loss >= b.maxDailyLoss * 0.8 && loss < b.maxDailyLoss) {
+        telegramNotificationService.notify({
+          eventType: 'DAILY_LOSS_APPROACHED',
+          category: 'riskAlerts',
+          severity: 'WARNING',
+          symbol: selectedSymbolRef.current,
+          currency: currencyRef.current,
+          reason: `Daily loss reached ${loss.toFixed(2)} / ${b.maxDailyLoss.toFixed(2)} (${Math.round((loss / b.maxDailyLoss) * 100)}%).`,
+        });
+      }
+
+      const ddCap = b.maxSessionDrawdownPercent || 5.0;
+      const ddNow = coreRiskMetricsRef.current.maxDrawdownPercent;
+      if (ddCap > 0 && ddNow >= ddCap * 0.8 && ddNow < ddCap) {
+        telegramNotificationService.notify({
+          eventType: 'MAX_DRAWDOWN_WARNING',
+          category: 'riskAlerts',
+          severity: 'WARNING',
+          symbol: selectedSymbolRef.current,
+          reason: `Session drawdown at ${ddNow.toFixed(1)}% vs ${ddCap.toFixed(1)}% cap.`,
+        });
+      }
+    }, 30_000);
+
+    const handlePageHide = () => {
+      telegramNotificationService.emitSessionSummary('SESSION_ENDED', 'Terminal session closed');
+    };
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      unsubFirebase();
+      clearInterval(healthInterval);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
   }, []);
 
   // Invalidate cached/active AI prediction whenever symbol, granularity, or strategy version changes
@@ -850,6 +973,18 @@ export default function App() {
     void derivWS
       .requestReconciliationSnapshot()
       .then(({ openContracts, settledTransactions, portfolioVerified, statementVerified }) => {
+        if (Array.isArray(openContracts) && openContracts.length > 0) {
+          telegramNotificationService.markRecoveredContractsSeen(
+            openContracts.map(
+              (oc: any) =>
+                ({
+                  id: String(oc.contract_id ?? oc.id ?? ''),
+                  contract_id: oc.contract_id,
+                } as TradeRecord)
+            ),
+            false
+          );
+        }
         applyBrokerReconciliationSnapshot({
           openContracts,
           settledTransactions,
@@ -861,6 +996,13 @@ export default function App() {
             `Resumed monitoring ${openContracts.length} open Deriv contract(s) safely after startup.`,
             'info'
           );
+          telegramNotificationService.notify({
+            eventType: 'SESSION_RECOVERY_COMPLETED',
+            category: 'autonomyLifecycle',
+            severity: 'INFO',
+            symbol: selectedSymbolRef.current,
+            reason: `Resumed monitoring ${openContracts.length} open Deriv contract(s) safely without auto-starting autonomy.`,
+          });
         }
       })
       .catch(() => {});
@@ -1269,6 +1411,12 @@ export default function App() {
     }
     settledAnalyticsAppliedRef.current.add(contractId);
 
+    telegramNotificationService.notifyContractSettled({
+      trade: settled,
+      currency: currencyRef.current,
+      balanceAfter: typeof poc.balance_after === 'number' ? poc.balance_after : undefined,
+    });
+
     const stratResult = strategyEvolutionManager.recordCompletedTrade(settled, Boolean(settled.isSniperTrade));
     if (stratResult.rollbackTriggered && stratResult.rollbackReason) {
       addLogRef.current?.(`⚠️ [STRATEGY ROLLBACK] ${stratResult.rollbackReason}`, 'warn');
@@ -1511,6 +1659,7 @@ export default function App() {
         isLiveModeRef.current = !isVirtual;
 
         if (hasRealTok) {
+          wasAuthorizedRef.current = true;
           updateAccountModeRef.current?.(!isVirtual ? 'REAL' : 'DEMO');
         }
         if (typeof data.authorize.balance === 'number') {
@@ -1526,6 +1675,16 @@ export default function App() {
         void derivWS.fetchContractsForSymbol(selectedSymbol, data.authorize.currency).catch(() => {});
       } else if (data.msg_type === 'connection_state') {
         if (data.state === 'ONLINE') {
+          if (wasDerivOnlineRef.current) {
+            telegramNotificationService.notify({
+              eventType: 'DERIV_WS_RECONNECTED',
+              category: 'connectivityHealth',
+              severity: 'SUCCESS',
+              symbol: selectedSymbolRef.current,
+              reason: 'Deriv WebSocket stream restored to ONLINE.',
+            });
+          }
+          wasDerivOnlineRef.current = true;
           derivWS
             .requestReconciliationSnapshot()
             .then(({ openContracts, settledTransactions, portfolioVerified, statementVerified }) => {
@@ -1538,6 +1697,22 @@ export default function App() {
               addLogRef.current?.('Portfolio & statement reconciliation complete against Deriv broker snapshot.', 'info');
             })
             .catch(() => {});
+        } else if (data.state === 'RECONNECTING' && wasDerivOnlineRef.current) {
+          telegramNotificationService.notify({
+            eventType: 'DERIV_WS_RECONNECTING',
+            category: 'connectivityHealth',
+            severity: 'WARNING',
+            symbol: selectedSymbolRef.current,
+            reason: 'Deriv WebSocket connection interrupted; attempting reconnect.',
+          });
+        } else if (data.state === 'OFFLINE' && wasDerivOnlineRef.current) {
+          telegramNotificationService.notify({
+            eventType: 'DERIV_WS_DISCONNECTED',
+            category: 'connectivityHealth',
+            severity: 'CRITICAL',
+            symbol: selectedSymbolRef.current,
+            reason: 'Deriv WebSocket disconnected (OFFLINE).',
+          });
         }
       } else if (data.msg_type === 'portfolio' && data.portfolio && Array.isArray(data.portfolio.contracts)) {
         applyBrokerReconciliationSnapshot({
@@ -1798,7 +1973,26 @@ export default function App() {
         const errMsg = data.error?.message || 'Deriv authentication failed.';
         addLogRef.current?.(errMsg, 'error');
         hostToast(errMsg);
+        if (wasAuthorizedRef.current) {
+          telegramNotificationService.notify({
+            eventType: 'DERIV_AUTH_EXPIRED',
+            category: 'connectivityHealth',
+            severity: 'CRITICAL',
+            symbol: selectedSymbolRef.current,
+            reason: errMsg,
+          });
+        }
       } else if (data.msg_type === 'auth_required' || data.msg_type === 'deriv_logout') {
+        if (wasAuthorizedRef.current) {
+          telegramNotificationService.notify({
+            eventType: 'DERIV_AUTH_EXPIRED',
+            category: 'connectivityHealth',
+            severity: 'WARNING',
+            symbol: selectedSymbolRef.current,
+            reason: data.msg_type === 'deriv_logout' ? 'Deriv session logged out.' : 'Deriv authorization required.',
+          });
+        }
+        wasAuthorizedRef.current = false;
         settledContractIdsRef.current.clear();
         settledAnalyticsAppliedRef.current.clear();
         pendingEarlySettlementsRef.current.clear();
@@ -1961,6 +2155,7 @@ export default function App() {
   // Unified Autonomy Handlers
   const applyASIRECommittedSymbol = useCallback(
     (nextSym: string, context?: { decision?: any }) => {
+      const prevSym = selectedSymbolRef.current;
       setSelectedSymbol(nextSym);
       derivWS.fetchCandles(nextSym, granularity, 120);
       derivWS.subscribeTicks(nextSym);
@@ -1969,6 +2164,21 @@ export default function App() {
         lastSymbolRotationTime: Date.now(),
         lastRotationReason: context?.decision?.reason || prev.lastRotationReason,
       }));
+      if (prevSym && nextSym && prevSym !== nextSym) {
+        const corr = context?.decision?.correlation;
+        const corrNote = corr
+          ? `${corr.status}${typeof corr.pearsonCorrelation === 'number' ? ` (r=${corr.pearsonCorrelation.toFixed(2)})` : ''}`
+          : undefined;
+        telegramNotificationService.notifySymbolRotation({
+          previousSymbol: prevSym,
+          newSymbol: nextSym,
+          reason: context?.decision?.reason || 'ASIRE committed autonomous symbol rotation.',
+          scoreDelta: typeof context?.decision?.scoreDelta === 'number' ? context.decision.scoreDelta : undefined,
+          correlationNote: corrNote,
+          accountMode: isLiveModeRef.current ? 'REAL' : 'DEMO',
+          accountId: loginidRef.current,
+        });
+      }
     },
     [granularity]
   );
@@ -2867,6 +3077,16 @@ export default function App() {
           } contract #${enrichedTrade.contract_id} on ${selectedSymbol} via proposal ${enrichedTrade.proposalId} ($${enrichedTrade.amount.toFixed(2)}, ${formattedDuration})`,
           'success'
         );
+
+        if (canonicalCid) {
+          telegramNotificationService.notifyContractPurchased({
+            trade: enrichedTrade,
+            currency: currencyRef.current,
+            rotationContext: enrichedTrade.rotationId
+              ? `ASIRE Rotation ${enrichedTrade.rotationId}`
+              : undefined,
+          });
+        }
       } finally {
         isExecutingRef.current = false;
         setIsExecuting(false);
@@ -3032,6 +3252,13 @@ export default function App() {
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
         console.warn('Subagent execution step notice:', err);
+        telegramNotificationService.notify({
+          eventType: 'SUBAGENT_STEP_FAILED',
+          category: 'autonomyLifecycle',
+          severity: 'WARNING',
+          symbol: selectedSymbol,
+          reason: err?.message || 'Subagent evaluation step failed.',
+        });
       }
     } finally {
       autonomyManager.releaseAbortController('subagent_step');
@@ -3082,6 +3309,15 @@ export default function App() {
         `🛑 [CIRCUIT BREAKER] ${ddCap.toFixed(1)}% Session Drawdown limit reached (${coreRiskMetrics.maxDrawdownPercent.toFixed(1)}%). Halting autonomy.`,
         'error'
       );
+      telegramNotificationService.notify({
+        eventType: 'CIRCUIT_BREAKER_ACTIVATED',
+        category: 'autonomyLifecycle',
+        severity: 'CRITICAL',
+        symbol: selectedSymbol,
+        accountMode: isLiveMode ? 'REAL' : 'DEMO',
+        accountId: loginidRef.current,
+        reason: `${ddCap.toFixed(1)}% Session Drawdown limit reached (${coreRiskMetrics.maxDrawdownPercent.toFixed(1)}%).`,
+      });
       handleStopAutonomy('circuit_breaker');
       return;
     }
@@ -3089,6 +3325,16 @@ export default function App() {
     const currentLoss = botState.currentDailyLoss ?? 0;
     if (currentLoss >= botState.maxDailyLoss) {
       addLog(`Daily loss limit reached ($${currentLoss.toFixed(2)} / $${botState.maxDailyLoss}). Pausing bot.`, 'warn');
+      telegramNotificationService.notify({
+        eventType: 'DAILY_LOSS_BREACHED',
+        category: 'riskAlerts',
+        severity: 'CRITICAL',
+        symbol: selectedSymbol,
+        accountMode: isLiveMode ? 'REAL' : 'DEMO',
+        accountId: loginidRef.current,
+        currency: currencyRef.current,
+        reason: `Daily loss reached $${currentLoss.toFixed(2)} / $${botState.maxDailyLoss}.`,
+      });
       handleStopAutonomy('daily_loss_limit');
       return;
     }
@@ -3096,6 +3342,15 @@ export default function App() {
     const maxLossLimit = appliedAutonomySettings?.holdRules.consecutiveLossLimit || botState.maxConsecutiveLosses;
     if (botState.consecutiveLosses >= maxLossLimit) {
       addLog(`Consecutive loss limit reached (${botState.consecutiveLosses}/${maxLossLimit}). Pausing autonomy for cooldown.`, 'warn');
+      telegramNotificationService.notify({
+        eventType: 'CIRCUIT_BREAKER_ACTIVATED',
+        category: 'autonomyLifecycle',
+        severity: 'CRITICAL',
+        symbol: selectedSymbol,
+        accountMode: isLiveMode ? 'REAL' : 'DEMO',
+        accountId: loginidRef.current,
+        reason: `Consecutive loss ceiling reached (${botState.consecutiveLosses}/${maxLossLimit}).`,
+      });
       handleStopAutonomy('consecutive_loss_limit');
       return;
     }
@@ -3119,6 +3374,7 @@ export default function App() {
 
       const autonomyDecision = SBAgent.decide(snap);
       if (autonomyDecision.action === 'HOLD') {
+        holdBlocksCountRef.current += 1;
         auditLogger.record({
           type: 'HOLD_DECISION',
           symbol: selectedSymbol,
@@ -3126,6 +3382,12 @@ export default function App() {
           reason: autonomyDecision.reason,
         });
         addLog(`🛡️ [SBAGENT HOLD] ${autonomyDecision.reason}`, 'info');
+        telegramNotificationService.notifyHoldTransition(
+          selectedSymbol,
+          autonomyDecision.reason,
+          isLiveMode ? 'REAL' : 'DEMO',
+          loginidRef.current
+        );
         return;
       }
     }
@@ -3204,7 +3466,15 @@ export default function App() {
       settings.durationGovernance?.fallbackBehavior === 'HOLD' &&
       acdeEvaluation?.action === 'HOLD'
     ) {
-      addLog(`🛑 [ACDE HOLD] Auto-Bot withheld: ${acdeEvaluation.holdReason || 'Market edge below threshold'}`, 'info');
+      holdBlocksCountRef.current += 1;
+      const holdMsg = acdeEvaluation.holdReason || 'Market edge below threshold';
+      addLog(`🛑 [ACDE HOLD] Auto-Bot withheld: ${holdMsg}`, 'info');
+      telegramNotificationService.notifyHoldTransition(
+        selectedSymbol,
+        holdMsg,
+        isLiveMode ? 'REAL' : 'DEMO',
+        loginidRef.current
+      );
       return;
     }
 
@@ -3360,6 +3630,15 @@ export default function App() {
             : t
         );
       }
+      telegramNotificationService.notifyEarlyExitExecuted({
+        trade,
+        soldFor: res.soldFor ?? 0,
+        profit: res.profit ?? 0,
+        sellReason: res.reason,
+        holdingDurationMs: res.actualHoldingMs,
+        currency: currencyRef.current,
+        policyTriggered: 'MANUAL',
+      });
       addLog(`Deriv contract #${trade.contract_id} manual resale executed (sold for $${res.soldFor?.toFixed(2)}).`, 'info');
     } else {
       sound.play('alert');
@@ -3409,6 +3688,7 @@ export default function App() {
       policyTriggered: 'TAKE_PROFIT_TARGET' | 'TRAILING_PROFIT';
       minSalePrice: number;
     }[] = [];
+    const monitoredUpdates: { trade: TradeRecord; evaluation: ReturnType<typeof earlySellingEngine.evaluateContract>['evaluation'] }[] = [];
 
     setOpenTrades((prevOpen) => {
       let stateChanged = false;
@@ -3425,6 +3705,7 @@ export default function App() {
         });
 
         const t = { ...evalOut.updatedTrade };
+        monitoredUpdates.push({ trade: t, evaluation: evalOut.evaluation });
 
         const triggeredPolicy = evalOut.evaluation.policyTriggered;
         if (
@@ -3484,6 +3765,17 @@ export default function App() {
       return prevOpen;
     });
 
+    if (monitoredUpdates.length > 0) {
+      monitoredUpdates.forEach(({ trade, evaluation }) => {
+        telegramNotificationService.evaluateContractMonitoring({
+          trade,
+          evaluation,
+          policy: earlyPolicy,
+          currency: currencyRef.current,
+        });
+      });
+    }
+
     if (sellTriggers.length > 0) {
       sellTriggers.forEach(({ trade, reason, policyTriggered, minSalePrice }) => {
         const normCid = normalizeContractId(trade.contract_id);
@@ -3529,6 +3821,15 @@ export default function App() {
                     }
                   : t
               );
+              telegramNotificationService.notifyEarlyExitExecuted({
+                trade,
+                soldFor: res.soldFor ?? 0,
+                profit: res.profit ?? 0,
+                sellReason: reason,
+                holdingDurationMs: res.actualHoldingMs,
+                currency: currencyRef.current,
+                policyTriggered: resolvedReason,
+              });
               addLog(
                 resolvedReason === 'TRAILING_PROFIT'
                   ? `🛡️ [PROFIT TRAILING AUTO-SELL] ${reason} — broker confirmed sale #${normCid} for $${res.soldFor?.toFixed(2)}.`
@@ -4632,6 +4933,9 @@ export default function App() {
         onTrailingStopConfigChange={setTrailingStopConfig}
         candles={candles}
         firebaseUid={user?.uid}
+        onSendTelegramSummaryNow={() => {
+          telegramNotificationService.emitSessionSummary('SESSION_PERIODIC_SUMMARY', 'On-demand operator session digest');
+        }}
       />
 
       {/* Fullscreen High-Density Trading Workspace Expansion */}
